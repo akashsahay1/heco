@@ -167,9 +167,20 @@ $pBudget = ($trip ? $trip->budget_sensitivity : null) ?: ($guestTripData['budget
                                  looking for a trek had to find it in the grid by eye.
                                  It sits across the top because it is the one control
                                  somebody reaches for first. --}}
-                            <div class="row g-2 mb-2">
+                            {{-- The filters start folded away so the map gets the
+                                 room (HECO, 2026-12-04): the search box stays, and
+                                 the button beside its label opens the rest. --}}
+                            <div class="row g-2">
                                 <div class="col-12">
-                                    <label class="form-label" for="filterSearch">Search</label>
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <label class="form-label" for="filterSearch">Search</label>
+                                        <button type="button" class="btn btn-sm btn-filter-toggle mb-2" id="toggleFilters"
+                                                aria-expanded="false" aria-controls="moreFilters">
+                                            <i class="bi bi-sliders"></i> <span class="toggle-filters-text">Filters</span>
+                                            <span class="filter-count-badge d-none" id="filterCount"></span>
+                                            <i class="bi bi-chevron-down toggle-filters-caret"></i>
+                                        </button>
+                                    </div>
                                     <div class="input-group input-group-sm">
                                         <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
                                         <input type="search" class="form-control form-control-sm" id="filterSearch"
@@ -178,6 +189,7 @@ $pBudget = ($trip ? $trip->budget_sensitivity : null) ?: ($guestTripData['budget
                                     </div>
                                 </div>
                             </div>
+                            <div id="moreFilters" class="d-none mt-2">
                             <div class="row g-2 align-items-end">
                                 <div class="col-lg-4 col-md-4 col-6">
                                     <label class="form-label">Continent</label>
@@ -245,6 +257,7 @@ $pBudget = ($trip ? $trip->budget_sensitivity : null) ?: ($guestTripData['budget
                                 <button type="button" class="btn btn-sm btn-outline-secondary" id="clearFilters">
                                     <i class="bi bi-x-circle"></i> Clear Filters
                                 </button>
+                            </div>
                             </div>
                         </div>
                         <div id="mapViewPanel">
@@ -1249,6 +1262,22 @@ jQuery(function() {
         }
     });
 
+    // Open or fold the filters under the search box. The map fills whatever
+    // height the bar leaves, so it is told to redraw at its new size.
+    jQuery('#toggleFilters').on('click', function() {
+        var open = jQuery('#moreFilters').toggleClass('d-none').hasClass('d-none') === false;
+        jQuery(this).toggleClass('active', open).attr('aria-expanded', open ? 'true' : 'false');
+        jQuery(this).find('.toggle-filters-caret').toggleClass('bi-chevron-down', !open).toggleClass('bi-chevron-up', open);
+        if (map) setTimeout(function() { map.invalidateSize(); }, 50);
+    });
+
+    // While folded, the button says how many filters are still narrowing the
+    // list, so a hidden one is never a mystery.
+    function updateFilterCount() {
+        var n = jQuery('#moreFilters select').filter(function() { return !!jQuery(this).val(); }).length;
+        jQuery('#filterCount').text(n).toggleClass('d-none', n === 0);
+    }
+
     // Typing is not a search on its own: somebody halfway through "homestay"
     // would otherwise fetch the catalogue five times and see it jump about
     // underneath them. A short pause after they stop, or Enter, or the
@@ -1339,6 +1368,7 @@ jQuery(function() {
     }
 
     function loadExperiences(append) {
+        updateFilterCount();
         if (discoverLoading) return;
         discoverLoading = true;
 
