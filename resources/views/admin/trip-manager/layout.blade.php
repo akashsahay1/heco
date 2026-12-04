@@ -12,10 +12,13 @@
         </div>
         <div class="d-flex gap-2">
             <span class="text-muted small">{{ $trip->user->full_name ?? $trip->user->email ?? '' }}</span>
-            {{-- Built in private and shown when ready (HECO's feedback, 2026-10-28). --}}
-            <button type="button" class="btn btn-sm {{ $trip->itinerary_hidden ? 'btn-outline-warning' : 'btn-outline-primary' }}" id="btnTripVisibility" data-hidden="{{ $trip->itinerary_hidden ? 1 : 0 }}"
+            {{-- Built in private and shown when ready (HECO's feedback, 2026-10-28).
+                 The button says what a click does. Saying the state, "Visible to
+                 traveller" read as the action and was clicked to show a trip,
+                 which hid it (HECO, 2026-12-04). --}}
+            <button type="button" class="btn btn-sm {{ $trip->itinerary_hidden ? 'btn-outline-primary' : 'btn-outline-warning' }}" id="btnTripVisibility" data-hidden="{{ $trip->itinerary_hidden ? 1 : 0 }}"
                     title="{{ $trip->itinerary_hidden ? 'The traveller cannot see this itinerary yet. Click to show it.' : 'The traveller can see this itinerary. Click to hide it.' }}">
-                <i class="bi {{ $trip->itinerary_hidden ? 'bi-eye-slash' : 'bi-eye' }}"></i> {{ $trip->itinerary_hidden ? 'Hidden from traveller' : 'Visible to traveller' }}
+                <i class="bi {{ $trip->itinerary_hidden ? 'bi-eye' : 'bi-eye-slash' }}"></i> {{ $trip->itinerary_hidden ? 'Show to traveller' : 'Hide from traveller' }}
             </button>
             <a href="{{ url('/pdf/trip/' . $trip->id) }}" class="btn btn-sm btn-outline-success" target="_blank" id="tripPdfBtn" data-base="{{ url('/pdf/trip/' . $trip->id) }}"><i class="bi bi-file-pdf"></i> PDF</a>
             {{-- Off by default: the PDF is the traveller's document unless the

@@ -965,12 +965,7 @@ jQuery(function() {
                         marker._keepPopup = false;
                         marker.closePopup();
                     };
-                    popupEl.onclick = function() {
-                        var card = jQuery('.exp-card[data-exp-id="' + exp.id + '"]');
-                        if (card.length) {
-                            card[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        }
-                    };
+                    popupEl.onclick = function() { showExperienceCard(exp.id); };
                 }
             });
             marker.on('popupclose', function() {
@@ -1025,16 +1020,20 @@ jQuery(function() {
         jQuery('.exp-card.map-highlight').removeClass('map-highlight');
     });
 
-    // Scroll to experience card on map popup click
-    jQuery(document).on('click', '.map-popup-card', function() {
-        var expId = jQuery(this).data('exp-id');
+    // An experience clicked on the map is brought into view in the list.
+    // An opened chat floats over the cards, so it was scrolled to and stayed
+    // hidden behind it (HECO, 2026-12-04). The chat is minimised first, and
+    // the scroll waits for it to finish shrinking.
+    function showExperienceCard(expId) {
         var card = jQuery('.exp-card[data-exp-id="' + expId + '"]');
-        if (card.length) {
+        if (!card.length) return;
+        var wait = minimizeDiscoverChat() ? 340 : 0;
+        setTimeout(function() {
             card[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
             card.addClass('map-highlight');
             setTimeout(function() { card.removeClass('map-highlight'); }, 2000);
-        }
-    });
+        }, wait);
+    }
 
     // ===================================
     // UTILITY
@@ -3030,15 +3029,25 @@ jQuery(function() {
     // Toggle expand/collapse on button click (Discover tab). The icon mirrors
     // the action: minus while expanded (click minimizes), plus while minimized
     // (click expands) - so the button always tells the user what it will do.
+    // Minimise the Discover chat if it is open. Says whether it was.
+    function minimizeDiscoverChat() {
+        var btn = jQuery('#chatCollapseBtn');
+        var outer = btn.closest('.chat-collapse-outer');
+        var panel = outer.find('.chat-collapse-panel');
+        if (!panel.hasClass('expanded')) return false;
+        panel.removeClass('expanded');
+        btn.attr('title', 'Expand chat').find('i').removeClass('bi-dash-lg').addClass('bi-plus-lg');
+        setTimeout(function() { outer.css('height', 'auto'); }, 320);
+        return true;
+    }
+
     jQuery('#chatCollapseBtn').on('click', function(e) {
         e.stopPropagation();
         var btn = jQuery(this);
         var outer = btn.closest('.chat-collapse-outer');
         var panel = outer.find('.chat-collapse-panel');
         if (panel.hasClass('expanded')) {
-            panel.removeClass('expanded');
-            btn.attr('title', 'Expand chat').find('i').removeClass('bi-dash-lg').addClass('bi-plus-lg');
-            setTimeout(function() { outer.css('height', 'auto'); }, 320);
+            minimizeDiscoverChat();
         } else {
             outer.css('height', outer.outerHeight() + 'px');
             panel.addClass('expanded');
