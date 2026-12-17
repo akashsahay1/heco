@@ -513,6 +513,45 @@ class Experience extends Model
         return $cheapest > 0 ? $cheapest * (1 + $this->effectiveMarkupPercent() / 100) : 0.0;
     }
 
+    /**
+     * The price a trip of this size is charged at, in the shape of price_from.
+     *
+     * price_from is the cheapest slab, which is right on a card before anybody
+     * knows the party. Inside a trip it is not: one traveller was shown the
+     * rate for four beside a total worked out at the rate for one.
+     *
+     * A stay is sold by the room, so its "from" price is still the answer.
+     */
+    public function priceForGroup(int $groupSize): ?array
+    {
+        if ($this->isStay()) {
+            return $this->price_from;
+        }
+
+        $amount = $this->travellerPricePerPerson($groupSize);
+
+        return $amount > 0
+            ? ['amount' => $amount, 'unit' => 'per person', 'currency' => $this->price_currency ?: 'INR']
+            : null;
+    }
+
+    /**
+     * When one day of this experience runs, as [start, end] in H:i.
+     *
+     * The day's own times, or the listing's when the day has none. The two are
+     * never mixed, so a start from one is not paired with an end from the
+     * other. Null means nobody has said.
+     *
+     * @return array{0: ?string, 1: ?string}
+     */
+    public function timesForDay(?ExperienceDay $day): array
+    {
+        $source = $day?->start_time ? $day : $this;
+        $short = fn (?string $time) => $time ? substr($time, 0, 5) : null;
+
+        return [$short($source->start_time), $short($source->end_time)];
+    }
+
     public function slabPricePerPerson(int $pax): float
     {
         $pax = max($pax, 1);

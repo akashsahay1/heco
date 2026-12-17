@@ -174,7 +174,7 @@ jQuery(function() {
                 var expName = firstExp ? firstExp.name : '';
                 if (expName && !shownGroups[expName]) {
                     shownGroups[expName] = true;
-                    var expFrom = expPriceFrom(firstExp);
+                    var expFrom = expPriceFrom({ price_from: firstExp.trip_price });
                     var expPrice = expFrom ? expFrom.text + '/' + expFrom.unit.replace('per ', '') : '';
                     html += '<div class="td-group-header">';
                     html += '<div></div><div class="td-day-line"></div>';
@@ -200,7 +200,7 @@ jQuery(function() {
             var dayTime = '';
             if (day.experiences && day.experiences.length) {
                 var de0 = day.experiences[0];
-                if (de0.start_time) dayTime = de0.start_time + (de0.end_time ? ' - ' + de0.end_time : '');
+                if (de0.start_time) dayTime = de0.start_time.slice(0, 5) + (de0.end_time ? ' - ' + de0.end_time.slice(0, 5) : '');
             }
 
             html += '<div class="td-day">';
@@ -211,7 +211,7 @@ jQuery(function() {
             // Right
             html += '<div class="td-day-content">';
 
-            if (dayTitle) {
+            if (dayTitle || dayTime) {
                 html += '<div class="td-day-title">' + dayTitle;
                 if (dayTime) html += ' <span class="td-day-time"><i class="bi bi-clock"></i> ' + dayTime + '</span>';
                 html += '</div>';

@@ -49,6 +49,7 @@ use App\Services\OpenAiService;
 use App\Services\PromptBuilderService;
 use App\Services\ItineraryService;
 use App\Services\CostCalculatorService;
+use App\Services\GuestJourneyService;
 use App\Services\LeadService;
 use App\Services\ImpactCalculatorService;
 use App\Services\SpAvailabilityService;
@@ -340,20 +341,34 @@ class AjaxController extends Controller
      */
     /**
      * An experience as a traveller's timeline may see it: its name, its days,
-     * and price_from, which already carries the markup. Not the host's price
-     * or the markup itself.
+     * and what this trip pays for it, which already carries the markup. Not
+     * the host's price or the markup itself.
      */
-    protected function travellerExperience(?Experience $experience): ?array
+    protected function travellerExperience(?Experience $experience, int $groupSize): ?array
     {
         if (! $experience) {
             return null;
         }
 
-        return $experience->only(['id', 'name', 'type', 'duration_days', 'duration_type', 'price_from']) + [
+        return $experience->only(['id', 'name', 'type', 'duration_days', 'duration_type']) + [
+            'trip_price' => $experience->priceForGroup($groupSize),
             'days' => $experience->days->map->only([
                 'day_number', 'title', 'short_description', 'start_time', 'end_time', 'inclusions',
             ])->values(),
         ];
+    }
+
+    /**
+     * The group size a trip's price slab is picked by - the calculator's own
+     * answer, so the rate shown is the rate charged.
+     */
+    protected function billedGroupSize(Trip|array $trip): int
+    {
+        return app(CostCalculatorService::class)->partyBreakdown(
+            (int) ($trip['adults'] ?? 1),
+            (int) ($trip['children'] ?? 0),
+            (int) ($trip['infants'] ?? 0),
+        )['group_size'];
     }
 
     protected function buildGuestTimeline(array $guestData): array
@@ -362,6 +377,7 @@ class AjaxController extends Controller
         if (!$itinerary || !isset($itinerary['days'])) return [];
 
         $adults = $guestData['adults'] ?: 1;
+        $groupSize = $this->billedGroupSize($guestData);
         $currentExpIds = $guestData['experience_ids'] ?? [];
 
         // Collect all experience IDs to fetch from DB in one query (only those still in trip)
@@ -373,7 +389,7 @@ class AjaxController extends Controller
                 }
             }
         }
-        $experiences = Experience::with('days')->whereIn('id', $expIds)->get()->keyBy('id');
+        $experiences = Experience::with(['days', 'priceSlabs'])->whereIn('id', $expIds)->get()->keyBy('id');
 
         $days = [];
         $dayNum = 0;
@@ -395,7 +411,7 @@ class AjaxController extends Controller
                     'notes' => $exp['notes'] ?? null,
                     'cost_per_person' => $costPerPerson,
                     'total_cost' => $costPerPerson * $adults,
-                    'experience' => $this->travellerExperience($expModel),
+                    'experience' => $this->travellerExperience($expModel, $groupSize),
                 ];
                 $j++;
             }
@@ -2445,6 +2461,35 @@ class AjaxController extends Controller
         return response()->json(["success" => true]);
     }
 
+    /**
+     * The region the traveller named, reading the messages in the order given
+     * and stopping at the first that names one.
+     *
+     * Only regions with something live in them count, since those are the only
+     * ones that can be offered. "Spiti" finds Spiti Valley: people leave off
+     * the last word. A message naming two has not chosen, so it finds none.
+     */
+    protected function regionNamedIn(array $messages): ?Region
+    {
+        $regions = Region::where('is_active', true)
+            ->whereHas('experiences', fn ($q) => $q->live())
+            ->get(['id', 'name', 'country', 'continent']);
+
+        foreach ($messages as $message) {
+            $named = $regions->filter(function (Region $region) use ($message) {
+                $short = preg_replace('/\s+(valley|region|islands|canyon)$/i', '', $region->name);
+
+                return preg_match('/\b' . preg_quote($short, '/') . '\b/iu', (string) $message) === 1;
+            });
+
+            if ($named->isNotEmpty()) {
+                return $named->count() === 1 ? $named->first() : null;
+            }
+        }
+
+        return null;
+    }
+
     protected function chatWithAi(Request $request): JsonResponse
     {
         set_time_limit(120);
@@ -2579,6 +2624,7 @@ class AjaxController extends Controller
         ];
 
         $activeRegionId = null;
+        $namedRegion = null;
         $availableRegions = [];
 
         if (!empty($selectedExpIds)) {
@@ -2593,12 +2639,20 @@ class AjaxController extends Controller
             // filter the user posted with this request, the trip's tripRegions
             // table, or the landing-preferences session bag.
             $currentFilters = $request->get('current_filters') ? json_decode($request->get('current_filters'), true) : [];
-            if (!empty($currentFilters['region_id'])) {
+            // What they just typed beats the page filters, which may be left
+            // over from earlier. What they typed before only fills in when
+            // nothing else says where.
+            if ($namedRegion = $this->regionNamedIn([$request->message])) {
+                $activeRegionId = $namedRegion->id;
+            } elseif (!empty($currentFilters['region_id'])) {
                 $activeRegionId = (int) $currentFilters['region_id'];
             } elseif ($trip && $trip->tripRegions()->exists()) {
                 $activeRegionId = (int) $trip->tripRegions()->value('region_id');
             } elseif (!empty(session('landing_preferences')['region_id'] ?? null)) {
                 $activeRegionId = (int) session('landing_preferences')['region_id'];
+            } else {
+                $earlier = collect($history)->where('role', 'user')->pluck('content')->reverse()->all();
+                $activeRegionId = $this->regionNamedIn($earlier)?->id;
             }
 
             if ($activeRegionId) {
@@ -2741,7 +2795,19 @@ THE NAME GOES DOWN THE MOMENT YOU HEAR IT. When the traveller gives their name, 
 
 BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one experience chosen, a START DATE, and the number of ADULTS. Without all three there is no itinerary to build. So take them in the conversation, in your own time and without interrogating them, and write each down the moment it is given: [TRIP_DETAILS:{\"start_date\":\"YYYY-MM-DD\",\"adults\":2,\"children\":0}]. Have the date and the group size BEFORE you put an experience into the trip, because the plan is built the instant it goes in and a plan cannot be built without them. If the traveller wants to add something before you have them, take it, then ask for the date. The group size comes after they answer, not alongside it.";
 
-        $allInstructions = $currentDateInstruction . $formattingInstruction . $recommendIdInstruction . $tripDetailsInstruction . $addToTripInstruction . $confirmationRule . $conversationFlowInstruction . $nameInstruction . $requiredInstruction;
+        // After everything above, for the reason given at the name: both the
+        // stored prompt and the flow open with "ask their name", so a traveller
+        // who arrived with a whole trip in one sentence was asked who they were
+        // and then which continent.
+        $alreadyToldInstruction = "
+
+THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. Before you ask anything, read all of their messages: a place, a number of days, an activity, a difficulty, a kind of stay, dates, a group size, a starting city - whatever they have said is ANSWERED and is never asked again. Naming a region also answers its country and continent. When a message says what trip they want, reply to that: acknowledge it in their terms, offer what fits from AVAILABLE EXPERIENCES, say honestly if nothing matches exactly, then ask ONE question about a trip detail still missing. Do not open by asking their name in that case; ask it in a later reply. Only a message that says nothing about a trip, such as a greeting, is answered by asking their name.";
+        $settledRegion = $activeRegionId ? Region::find($activeRegionId) : null;
+        if ($settledRegion) {
+            $alreadyToldInstruction .= " The destination is settled: {$settledRegion->name}, {$settledRegion->country}, {$settledRegion->continent}. Do not ask for a continent, country or region.";
+        }
+
+        $allInstructions = $currentDateInstruction . $formattingInstruction . $recommendIdInstruction . $tripDetailsInstruction . $addToTripInstruction . $confirmationRule . $conversationFlowInstruction . $nameInstruction . $requiredInstruction . $alreadyToldInstruction;
 
         $messages = [];
         if ($promptData) {
@@ -2776,6 +2842,15 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
         }
         if (str_contains($responseText, '[SET_FILTERS:')) {
             $responseText = trim(preg_replace('/\s*\[SET_FILTERS:.*?\](?=\s|$)|\s*\[SET_FILTERS:[^\]]*\]?\s*$/s', '', $responseText));
+        }
+        // A region they named moves the page's filters to it, whether or not
+        // the model remembered the tag, so the cards match the conversation.
+        if ($namedRegion) {
+            $setFilters = [
+                'continent' => $namedRegion->continent,
+                'country'   => $namedRegion->country,
+                'region_id' => $namedRegion->id,
+            ];
         }
 
         // Parse recommended experience IDs. Validate against real catalog so
@@ -3105,14 +3180,16 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
             $ids = $gt['experience_ids'] ?? [];
             if (empty($ids)) return response()->json(["experiences" => []]);
 
-            $exps = Experience::whereIn('id', $ids)->with('region')->get()
+            $groupSize = $this->billedGroupSize($gt);
+            $exps = Experience::whereIn('id', $ids)->with(['region', 'priceSlabs'])->get()
                 ->sortBy(function ($exp) use ($ids) {
                     return array_search($exp->id, $ids);
                 })->values();
-            $items = $exps->map(function ($exp) {
+            $items = $exps->map(function ($exp) use ($groupSize) {
                 return [
                     'experience_id' => $exp->id,
                     'experience' => $exp,
+                    'trip_price' => $exp->priceForGroup($groupSize),
                 ];
             })->values();
             return response()->json(["experiences" => $items]);
@@ -3125,9 +3202,12 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
         }
 
         $experiences = TripSelectedExperience::where("trip_id", $trip->id)
-            ->with("experience.region")
+            ->with(["experience.region", "experience.priceSlabs"])
             ->orderBy("sort_order")
             ->get();
+
+        $groupSize = $this->billedGroupSize($trip);
+        $experiences->each(fn ($row) => $row->setAttribute('trip_price', $row->experience?->priceForGroup($groupSize)));
 
         return response()->json(["experiences" => $experiences]);
     }
@@ -3153,13 +3233,14 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
         // Only what the two timelines draw. The whole rows went out before, so
         // a traveller's browser held each service line's raw provider cost and
         // HCT's notes, and each experience's host price beside its markup.
-        $days = $trip->tripDays()->with(["experiences.experience.days", "services"])->get()
+        $groupSize = $this->billedGroupSize($trip);
+        $days = $trip->tripDays()->with(["experiences.experience.days", "experiences.experience.priceSlabs", "services"])->get()
             ->map(fn (TripDay $day) => $day->only([
                     "id", "day_number", "date", "title", "description", "day_type", "is_locked",
                 ]) + [
                     "experiences" => $day->experiences->map(fn ($de) => $de->only([
                         "id", "experience_id", "start_time", "end_time", "notes",
-                    ]) + ["experience" => $this->travellerExperience($de->experience)])->values(),
+                    ]) + ["experience" => $this->travellerExperience($de->experience, $groupSize)])->values(),
                     "services" => $day->services->map->only([
                         "id", "service_type", "description", "from_location", "to_location",
                     ])->values(),
@@ -3343,44 +3424,9 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
      * has to prune it too - an HRP is shown the trips touching their region, and
      * a row left behind hands them one that no longer goes anywhere near them.
      */
-    /**
-     * The regions a trip touches, taken from wherever its experiences are.
-     *
-     * An experience reaches a trip by two doors and they write to different
-     * tables. A traveller picking one on the site writes trip_selected_experiences;
-     * HCT dropping one onto a day in the Trip Manager writes trip_day_experiences.
-     * Reading only the first meant a trip built entirely in the admin panel
-     * never got a region - so "Who Is On This Trip" said "No region yet" above
-     * an experience that plainly had one, and invoiceRegionalPartner() returned
-     * early on an empty region list. The HRP margin was charged to the traveller
-     * and invoiced to nobody, which is fault B6 coming back through the other door.
-     */
     protected function syncTripRegions(Trip $trip): void
     {
-        $onJourney = TripSelectedExperience::where('trip_id', $trip->id)
-            ->join('experiences', 'experiences.id', '=', 'trip_selected_experiences.experience_id')
-            ->whereNotNull('experiences.region_id')
-            ->pluck('experiences.region_id');
-
-        $onDays = TripDayExperience::query()
-            ->join('trip_days', 'trip_days.id', '=', 'trip_day_experiences.trip_day_id')
-            ->join('experiences', 'experiences.id', '=', 'trip_day_experiences.experience_id')
-            ->where('trip_days.trip_id', $trip->id)
-            ->whereNotNull('experiences.region_id')
-            ->pluck('experiences.region_id');
-
-        $wanted = $onJourney->merge($onDays)->unique()->values()->all();
-
-        // A region HCT chose stays: a trip built from custom days has no
-        // experience to read one from, and wiping it here undid their choice.
-        TripRegion::where('trip_id', $trip->id)
-            ->where('added_by', '!=', TripRegion::ADDED_BY_HCT)
-            ->when($wanted, fn ($q) => $q->whereNotIn('region_id', $wanted))
-            ->delete();
-
-        foreach ($wanted as $regionId) {
-            TripRegion::firstOrCreate(['trip_id' => $trip->id, 'region_id' => $regionId]);
-        }
+        $trip->syncRegions();
     }
 
     /**
@@ -4587,7 +4633,7 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
             return response()->json(["success" => true]);
         }
 
-        [$tripId, $notes] = $this->mergeGuestTripInto($user, $gt, session('guest_chat', []));
+        [$tripId, $notes] = app(GuestJourneyService::class)->mergeInto($user, $gt, session('guest_chat', []));
 
         session()->forget(['guest_trip', 'guest_chat']);
 
@@ -4608,173 +4654,12 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
 
 
     /**
-     * Bring what somebody built as a guest onto their account.
-     *
-     * Both doors come here: /ajax sync_guest_journey after a sign-in on the
-     * page, and syncGuestTripToDb from the login and signup handlers. They were
-     * two copies of the same forty lines and they drifted.
-     *
-     * Three things this is careful about, none of which the copies were:
-     *
-     *   - It never stamps a trip with a detail the guest did not set. The
-     *     session fills in "My Trip" and 1 adult when nobody has said
-     *     otherwise, and those defaults were written straight over an open trip
-     *     the traveller already had - renaming it and resetting its group size
-     *     and every comfort preference on it.
-     *   - It keeps the one-region rule. A guest browsing Spiti whose account
-     *     already holds an open Tirthan trip used to end with both regions on
-     *     one trip, which nothing else in the system allows. The experiences
-     *     from the other region are left out, and named in what comes back.
-     *   - It does not throw away days HCT built. The AI branch cleared every
-     *     day of the trip before writing the guest's itinerary, so an itinerary
-     *     put together in the Trip Manager could be wiped by a stray guest
-     *     session in the same browser.
-     *
-     * Returns [trip id or null, sentences worth telling them].
-     */
-    protected function mergeGuestTripInto($user, array $gt, array $chatHistory = []): array
-    {
-        if (empty($gt['experience_ids'] ?? [])) {
-            return [null, []];
-        }
-
-        // Only what the guest actually chose. Anything they left alone is not
-        // theirs to write over a trip that already exists.
-        $chosen = [];
-        foreach ([
-            'trip_name', 'adults', 'children', 'infants', 'start_location', 'end_location',
-            'start_date', 'end_date', 'anchor_point', 'pickup_preference',
-            'accommodation_comfort', 'vehicle_comfort', 'guide_preference',
-            'travel_pace', 'budget_sensitivity',
-        ] as $field) {
-            $value = $gt[$field] ?? null;
-            if ($value !== null && $value !== '' && $value !== 0) {
-                $chosen[$field] = $value;
-            }
-        }
-
-        // An open trip of theirs to merge into - but never one HCT has laid out by
-        // hand. Every way of writing an itinerary clears the days first, so
-        // merging into such a trip destroys that work whichever branch is taken.
-        // A guest journey arriving on top of it gets a trip of its own instead:
-        // nothing is overwritten, nothing is left on a journey without being
-        // priced, and HCT's trip is exactly as they left it.
-        $trip = Trip::where('user_id', $user->id)
-            ->where('status', 'not_confirmed')
-            ->whereDoesntHave('tripDays', fn ($q) => $q->where('added_by', 'hct'))
-            ->orderBy('updated_at', 'desc')
-            ->first();
-
-        if (! $trip) {
-            // A new trip has nothing to protect, so the defaults belong here.
-            $trip = Trip::create(array_merge([
-                'trip_name' => 'My Trip',
-                'adults'    => 1,
-                'children'  => 0,
-                'infants'   => 0,
-            ], $chosen, [
-                'trip_id' => Trip::generateTripId(),
-                'user_id' => $user->id,
-                'status'  => 'not_confirmed',
-                'stage'   => 'open',
-            ]));
-        } elseif ($chosen) {
-            // A trip already on the account keeps its own details. Only the boxes
-            // it has not filled take what the session was carrying.
-            //
-            // Overwriting wholesale was the fault: somebody with a real journey
-            // on their account - named, 7 travellers, origin set, comfort chosen
-            // - had all of it restated by a browse in the same browser, because
-            // an anonymous session always carries SOMETHING for those fields.
-            // The journey on the account is the real record; the session is not
-            // entitled to rewrite it. Its experiences still come across, which
-            // is the part that was actually being carried over.
-            $blanks = [];
-            foreach ($chosen as $field => $value) {
-                $held = $trip->{$field};
-                if ($held === null || $held === '' || $held === 0) {
-                    $blanks[$field] = $value;
-                }
-            }
-            if ($blanks) {
-                $trip->update($blanks);
-            }
-        }
-
-        // Where this trip already goes. The first guest experience sets it when
-        // the trip goes nowhere yet, exactly as adding one on the site does.
-        $regionId = Experience::whereIn('id', $trip->experienceIds())
-            ->whereNotNull('region_id')
-            ->value('region_id');
-
-        $notes = [];
-        $left = [];
-        foreach ($gt['experience_ids'] as $index => $expId) {
-            $experience = Experience::find($expId);
-            if (! $experience) continue;
-
-            if ($experience->region_id) {
-                if (! $regionId) {
-                    $regionId = $experience->region_id;
-                } elseif ($experience->region_id != $regionId) {
-                    $left[] = $experience->name;
-                    continue;
-                }
-            }
-
-            TripSelectedExperience::firstOrCreate([
-                'trip_id'       => $trip->id,
-                'experience_id' => $experience->id,
-            ], ['sort_order' => $index]);
-        }
-
-        if ($left) {
-            $notes[] = 'One trip travels one valley, so ' . implode(' and ', $left)
-                . ' could not join this one. Start a new trip for those.';
-        }
-
-        $this->syncTripRegions($trip);
-
-        // The guest's own itinerary, if the assistant made them one.
-        $aiItinerary = $gt['ai_itinerary'] ?? null;
-
-        if ($aiItinerary && isset($aiItinerary['days'])) {
-            $trip->update(['ai_raw_response' => $gt['ai_raw_response'] ?? null]);
-            app(ItineraryService::class)->parseAndCreateFromAi($trip, $aiItinerary);
-        } else {
-            // The price is worked out from the days, so a trip that arrived with
-            // a paid experience and no days was worth nothing - shown per person
-            // and totalling zero, and confirmable at zero.
-            app(ItineraryService::class)->rebuildFromExperiences($trip);
-        }
-
-        $trip->refresh();
-        if ($trip->tripDays()->exists() || $trip->selectedExperiences()->exists()) {
-            app(CostCalculatorService::class)->calculate($trip);
-        }
-
-        foreach ($chatHistory as $msg) {
-            AiConversation::create([
-                'trip_id'      => $trip->id,
-                'user_id'      => $user->id,
-                'role'         => $msg['role'] ?? 'user',
-                'content'      => $msg['content'] ?? '',
-                'context_type' => 'traveller_chat',
-            ]);
-        }
-
-        app(LeadService::class)->createOrGetLead($trip);
-
-        return [$trip->id, $notes];
-    }
-
-    /**
      * Sync guest trip data directly into DB for a user (called from login/signup).
      * Returns the trip ID or null.
      */
     protected function syncGuestTripToDb($user, array $gt, array $chatHistory = []): ?int
     {
-        [$tripId] = $this->mergeGuestTripInto($user, $gt, $chatHistory);
+        [$tripId] = app(GuestJourneyService::class)->mergeInto($user, $gt, $chatHistory);
         return $tripId;
     }
 
@@ -5037,9 +4922,13 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
             }
             $editorDescription = $expDay?->short_description ?: null;
 
-            // Times - prefer the editor's per-day times, else 09:00–17:00.
-            $startTime = $expDay?->start_time ?: "09:00";
-            $endTime   = $expDay?->end_time   ?: "17:00";
+            // Times - the host's win. The AI's, then 09:00-17:00, only fill in
+            // for a listing that gives none.
+            [$startTime, $endTime] = $exp?->timesForDay($expDay) ?? [null, null];
+            if (! $startTime) {
+                $startTime = $aiDay["experiences"][0]["start_time"] ?? "09:00";
+                $endTime   = $aiDay["experiences"][0]["end_time"]   ?? "17:00";
+            }
 
             // Services - first from the day's inclusions list (these are
             // bundled into the experience price → cost 0, is_included true).
@@ -5100,8 +4989,8 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
                 "experiences" => [[
                     "experience_id" => $expId,
                     "name"          => $expName,
-                    "start_time"    => $aiDay["experiences"][0]["start_time"] ?? $startTime,
-                    "end_time"      => $aiDay["experiences"][0]["end_time"]   ?? $endTime,
+                    "start_time"    => $startTime,
+                    "end_time"      => $endTime,
                     "notes"         => $aiDay["experiences"][0]["notes"]      ?? null,
                 ]],
                 "services" => $services,
@@ -10318,6 +10207,19 @@ BEFORE A TRIP CAN BE PLANNED AT ALL, three things must be in place: at least one
     protected function disableExperience(Request $request): JsonResponse
     {
         $experience = Experience::findOrFail($request->id);
+
+        // The switch is not the approval. Turned on for a pending listing it
+        // changed nothing a traveller sees, yet read as "approved", and HECO
+        // waited for a listing nobody had approved.
+        if ($experience->approval_status !== 'approved') {
+            return response()->json([
+                "error" => match ($experience->approval_status) {
+                    'draft'    => "{$experience->name} is still a draft. Open it and press Save Experience to publish it.",
+                    'rejected' => "{$experience->name} was rejected. Open it and press Approve to publish it.",
+                    default    => "{$experience->name} is not approved yet. Open it and press Approve - that switches it on too.",
+                },
+            ], 422);
+        }
 
         // Taking one down needs no permission; putting one back up does. An
         // experience is hosted - it is somebody's homestay, somebody's kitchen -

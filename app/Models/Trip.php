@@ -269,4 +269,44 @@ class Trip extends Model
     {
         return $this->hasMany(SupportRequest::class);
     }
+
+    /**
+     * The regions a trip touches, taken from wherever its experiences are.
+     *
+     * An experience reaches a trip by two doors and they write to different
+     * tables. A traveller picking one on the site writes trip_selected_experiences;
+     * HCT dropping one onto a day in the Trip Manager writes trip_day_experiences.
+     * Reading only the first meant a trip built entirely in the admin panel
+     * never got a region - so "Who Is On This Trip" said "No region yet" above
+     * an experience that plainly had one, and invoiceRegionalPartner() returned
+     * early on an empty region list. The HRP margin was charged to the traveller
+     * and invoiced to nobody, which is fault B6 coming back through the other door.
+     */
+    public function syncRegions(): void
+    {
+        $onJourney = TripSelectedExperience::where('trip_id', $this->id)
+            ->join('experiences', 'experiences.id', '=', 'trip_selected_experiences.experience_id')
+            ->whereNotNull('experiences.region_id')
+            ->pluck('experiences.region_id');
+
+        $onDays = TripDayExperience::query()
+            ->join('trip_days', 'trip_days.id', '=', 'trip_day_experiences.trip_day_id')
+            ->join('experiences', 'experiences.id', '=', 'trip_day_experiences.experience_id')
+            ->where('trip_days.trip_id', $this->id)
+            ->whereNotNull('experiences.region_id')
+            ->pluck('experiences.region_id');
+
+        $wanted = $onJourney->merge($onDays)->unique()->values()->all();
+
+        // A region HCT chose stays: a trip built from custom days has no
+        // experience to read one from, and wiping it here undid their choice.
+        TripRegion::where('trip_id', $this->id)
+            ->where('added_by', '!=', TripRegion::ADDED_BY_HCT)
+            ->when($wanted, fn ($q) => $q->whereNotIn('region_id', $wanted))
+            ->delete();
+
+        foreach ($wanted as $regionId) {
+            TripRegion::firstOrCreate(['trip_id' => $this->id, 'region_id' => $regionId]);
+        }
+    }
 }

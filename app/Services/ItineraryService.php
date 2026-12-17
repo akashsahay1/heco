@@ -229,8 +229,13 @@ class ItineraryService
             }
             $editorDescription = $expDay?->short_description ?: null;
 
-            $startTime = $expDay?->start_time ?: '09:00';
-            $endTime   = $expDay?->end_time   ?: '17:00';
+            // The host's times win. The AI's, then 09:00-17:00, only fill in
+            // for a listing that gives none.
+            [$startTime, $endTime] = $exp?->timesForDay($expDay) ?? [null, null];
+            if (! $startTime) {
+                $startTime = $aiDay['experiences'][0]['start_time'] ?? '09:00';
+                $endTime   = $aiDay['experiences'][0]['end_time']   ?? '17:00';
+            }
 
             $services = [];
             $coveredTypes = [];
@@ -286,8 +291,8 @@ class ItineraryService
                 'experiences' => [[
                     'experience_id' => $exp?->id,
                     'name'          => $expName,
-                    'start_time'    => $aiDay['experiences'][0]['start_time'] ?? $startTime,
-                    'end_time'      => $aiDay['experiences'][0]['end_time']   ?? $endTime,
+                    'start_time'    => $startTime,
+                    'end_time'      => $endTime,
                     'notes'         => $aiDay['experiences'][0]['notes']      ?? null,
                 ]],
                 'services' => $services,
@@ -373,6 +378,7 @@ class ItineraryService
                 $dayNumber++;
                 // Try to get title from ExperienceDay for this day number
                 $expDay = $experience->days->firstWhere('day_number', $assignedCount + $i + 1);
+                [$startTime, $endTime] = $experience->timesForDay($expDay);
 
                 $day = TripDay::create([
                     'trip_id' => $trip->id,
@@ -386,8 +392,8 @@ class ItineraryService
                 TripDayExperience::create([
                     'trip_day_id' => $day->id,
                     'experience_id' => $experience->id,
-                    'start_time' => $expDay->start_time ?? null,
-                    'end_time' => $expDay->end_time ?? null,
+                    'start_time' => $startTime,
+                    'end_time' => $endTime,
                     'cost_per_person' => $costPerPerson,
                     // Never the first day of this experience - it is already on
                     // the trip, which is how we knew days were missing.

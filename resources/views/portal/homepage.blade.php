@@ -1071,6 +1071,10 @@ jQuery(function() {
             aiGenerateXhr = null;
         }
         aiGenerating = true;
+        // Counted here, where one is really made. Counted on every look at an
+        // empty timeline, a journey opened twice before its date was set had
+        // used them up, and setting the date said "could not generate".
+        aiRetryCount++;
 
         jQuery('#timelineContainer').html(
             '<div class="text-center py-4">' +
@@ -1761,7 +1765,8 @@ jQuery(function() {
                 if (thumb) html += '<img src="' + thumb + '" alt="" class="exp-thumb">';
                 html += '<div class="exp-info">';
                 html += '<span class="exp-name">' + name + '</span>';
-                var itinPrice = expPriceFrom(exp);
+                // What this trip pays for its group size, not the card's "from".
+                var itinPrice = expPriceFrom({ price_from: item.trip_price });
                 if (itinPrice) {
                     html += '<span class="exp-price">' + itinPrice.text + ' <span class="exp-price-unit">/ ' + itinPrice.unit.replace('per ', '') + '</span></span>';
                 }
@@ -1824,7 +1829,6 @@ jQuery(function() {
         if (days.length === 0) {
             // If we have experiences but no days, auto-generate (with retry limit to avoid infinite loops)
             if (selectedExpIds.length > 0 && !aiGenerating && aiRetryCount <= AI_MAX_RETRIES) {
-                aiRetryCount++;
                 autoGenerateItinerary();
                 return;
             }
@@ -1934,7 +1938,7 @@ jQuery(function() {
                     html += '<div></div>';
                     html += '<div class="tl-insert-line"></div>';
                     var firstExpId = firstExp ? firstExp.id : '';
-                    var firstFrom = expPriceFrom(firstExp);
+                    var firstFrom = expPriceFrom({ price_from: firstExp.trip_price });
                     var firstExpPrice = firstFrom ? firstFrom.text + '/' + firstFrom.unit.replace('per ', '') : '';
                     html += '<div class="timeline-exp-group-title">';
                     html += '<span>' + firstExpName + (firstExpId ? ' <span class="timeline-exp-group-id">#' + firstExpId + '</span>' : '') + '</span>';
@@ -2030,7 +2034,7 @@ jQuery(function() {
             var dayTime = '';
             if (day.experiences && day.experiences.length) {
                 var firstDe2 = day.experiences[0];
-                if (firstDe2.start_time) dayTime = firstDe2.start_time + (firstDe2.end_time ? ' - ' + firstDe2.end_time : '');
+                if (firstDe2.start_time) dayTime = firstDe2.start_time.slice(0, 5) + (firstDe2.end_time ? ' - ' + firstDe2.end_time.slice(0, 5) : '');
             }
 
             // Header row (title on left, time + actions on right)
@@ -2400,6 +2404,9 @@ jQuery(function() {
             // Save group size directly so it's always persisted
             ajaxPost({ update_group_details: 1, trip_id: window.tripId, adults: adults, children: children, infants: infants }, function() {
                 if (typeof loadPricing === 'function') loadPricing();
+                // The per-person rate depends on the group size.
+                if (typeof loadSelectedExperiences === 'function') loadSelectedExperiences();
+                if (typeof loadTimeline === 'function') loadTimeline();
                 if (typeof showAlert === 'function') showAlert('Group details updated.', 'success');
             });
         }, 600);

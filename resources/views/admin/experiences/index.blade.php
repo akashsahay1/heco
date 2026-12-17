@@ -214,17 +214,25 @@ function loadExperiences(page) {
             // Two things live in this column, because they answer different
             // questions: where the listing stands in review, and whether it is
             // switched on. A live listing with a parked edit is still waiting
-            // on HCT, so it reads as pending too.
+            // on HCT, so it reads as pending too. The switch shows on only for
+            // a listing travellers can see, which takes an approval as well.
+            // Until then it is locked, with the reason written under it.
+            var isApproved = e.approval_status === 'approved';
+            var isLive = isApproved && e.is_active;
+            var locked = isApproved ? '' : ' disabled';
             html += '<td>';
             html += approvalBadge(e);
             html += '<div class="form-check form-switch mt-1">';
-            html += '<input class="form-check-input toggle-status" type="checkbox" data-id="' + e.id + '"' + (e.is_active ? ' checked' : '') + '>';
+            html += '<input class="form-check-input toggle-status" type="checkbox" data-id="' + e.id + '"' + (isLive ? ' checked' : '') + locked + '>';
             html += '</div>';
+            if (!isApproved) {
+                html += '<small class="text-muted">' + (e.approval_status === 'draft' ? 'Turns on once published' : 'Turns on after approval') + '</small>';
+            }
             html += '</td>';
             html += '<td>';
             html += '<a href="' + editExpUrl.replace('__ID__', e.id) + '" class="btn btn-sm btn-outline-primary me-1" title="Edit"><i class="bi bi-pencil"></i></a>';
-            html += '<button class="btn btn-sm btn-outline-danger btn-disable me-1" data-id="' + e.id + '" data-active="' + (e.is_active ? '1' : '0') + '" title="' + (e.is_active ? 'Disable' : 'Enable') + '">';
-            html += '<i class="bi bi-' + (e.is_active ? 'eye-slash' : 'eye') + '"></i>';
+            html += '<button class="btn btn-sm btn-outline-danger btn-disable me-1" data-id="' + e.id + '" data-active="' + (isLive ? '1' : '0') + '" title="' + (isLive ? 'Disable' : 'Enable') + '"' + locked + '>';
+            html += '<i class="bi bi-' + (isLive ? 'eye-slash' : 'eye') + '"></i>';
             html += '</button>';
             // Deactivating was the only thing on offer, which leaves a listing
             // filed by mistake on the list forever. One a trip has picked up is
@@ -320,6 +328,9 @@ $(document).on('click', '#paginationList a.page-link', function(e) {
 $(document).on('change', '.toggle-status', function() {
     var id = $(this).data('id');
     ajaxPost({ disable_experience: 1, id: id }, function(resp) {
+        loadExperiences(currentPage);
+    }, function() {
+        // Refused: the page's own handler says why, and the switch goes back.
         loadExperiences(currentPage);
     });
 });

@@ -1067,10 +1067,16 @@
                             <small class="text-muted">Select multiple images for the gallery</small>
                         </div>
                         <div class="col-md-3">
+                            {{-- Approving is what puts these two on sale, so the
+                                 switch waits for it. --}}
+                            @php $awaitsApproval = $e && in_array($e->approval_status, ['pending', 'rejected'], true); @endphp
                             <div class="form-check form-switch mt-2">
-                                <input class="form-check-input" type="checkbox" name="is_active" id="isActive" value="1" {{ !$e || $e->is_active ? 'checked' : '' }}>
+                                <input class="form-check-input" type="checkbox" name="is_active" id="isActive" value="1" @checked(!$awaitsApproval && (!$e || $e->is_active)) @disabled($awaitsApproval)>
                                 <label class="form-check-label" for="isActive">Active</label>
                             </div>
+                            @if($awaitsApproval)
+                                <small class="text-muted">Press Approve at the top of this page to switch it on.</small>
+                            @endif
                         </div>
                         <div class="col-md-3">
                             <label class="form-label">Sort Order</label>

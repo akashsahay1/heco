@@ -3,11 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
-use App\Models\AiConversation;
-use App\Models\Experience;
-use App\Models\Trip;
-use App\Models\TripRegion;
-use App\Models\TripSelectedExperience;
+use App\Services\GuestJourneyService;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
@@ -85,92 +81,26 @@ class SocialAuthController extends Controller
 
         Auth::login($user, true);
 
-        // Preserve guest trip data before clearing
+        // The guest's journey joins the account the same way it does for a
+        // sign-in by email.
         $guestTrip = session('guest_trip');
-        $guestChat = session('guest_chat');
-
-        // Only reset an existing draft when the guest arrived with a freshly-built
-        // trip that should replace it. Without incoming guest data we must PRESERVE
-        // the traveller's saved draft — wiping it unconditionally on every social
-        // login lost in-progress trips (#22).
+        $syncedTripId = null;
+        $notes = [];
         if ($user->isTraveller() && !empty($guestTrip['experience_ids'] ?? [])) {
-            $trips = $user->trips()->whereIn('status', ['not_confirmed'])->get();
-            foreach ($trips as $t) {
-                $t->aiConversations()->where('context_type', 'traveller_chat')->delete();
-                $t->tripDays()->each(function ($day) {
-                    $day->experiences()->delete();
-                    $day->services()->delete();
-                    $day->delete();
-                });
-                $t->selectedExperiences()->delete();
-                $t->tripRegions()->delete();
-                $t->update([
-                    'adults' => 2, 'children' => 0, 'infants' => 0,
-                    'start_location' => null, 'end_location' => null,
-                    'start_date' => null, 'end_date' => null,
-                    'anchor_point' => null, 'pickup_preference' => null,
-                    'accommodation_comfort' => null, 'vehicle_comfort' => null,
-                    'guide_preference' => null, 'travel_pace' => null,
-                    'budget_sensitivity' => null, 'ai_raw_response' => null,
-                    'trip_name' => 'My Trip',
-                ]);
-            }
+            [$syncedTripId, $notes] = app(GuestJourneyService::class)
+                ->mergeInto($user, $guestTrip, session('guest_chat') ?: []);
         }
+        session()->forget(['guest_chat', 'guest_trip']);
 
-        // Restore guest trip data and sync to DB trip
-        if (!empty($guestTrip['experience_ids'] ?? [])) {
-            session(['guest_trip' => $guestTrip]);
-            if ($guestChat) session(['guest_chat' => $guestChat]);
-
-            // Sync guest journey to DB immediately (social login redirects, no AJAX sync call)
-            $trip = Trip::where("user_id", $user->id)
-                ->whereIn("status", ["not_confirmed"])
-                ->orderBy("updated_at", "desc")
-                ->first();
-            if (!$trip) {
-                $trip = Trip::create([
-                    "trip_id" => Trip::generateTripId(),
-                    "user_id" => $user->id,
-                    "trip_name" => $guestTrip['trip_name'] ?? "My Trip",
-                    "status" => "not_confirmed",
-                    "stage" => "open",
-                    "adults" => $guestTrip['adults'] ?? 1,
-                    "children" => $guestTrip['children'] ?? 0,
-                    "infants" => $guestTrip['infants'] ?? 0,
-                    "accommodation_comfort" => $guestTrip['accommodation_comfort'] ?? null,
-                    "vehicle_comfort" => $guestTrip['vehicle_comfort'] ?? null,
-                    "guide_preference" => $guestTrip['guide_preference'] ?? null,
-                ]);
-            } else {
-                $trip->update([
-                    "adults" => $guestTrip['adults'] ?? $trip->adults,
-                    "children" => $guestTrip['children'] ?? $trip->children,
-                    "infants" => $guestTrip['infants'] ?? $trip->infants,
-                    "trip_name" => $guestTrip['trip_name'] ?? $trip->trip_name,
-                ]);
-            }
-            foreach ($guestTrip['experience_ids'] as $index => $expId) {
-                $experience = Experience::find($expId);
-                if (!$experience) continue;
-                TripSelectedExperience::firstOrCreate([
-                    "trip_id" => $trip->id,
-                    "experience_id" => $experience->id,
-                ], ["sort_order" => $index]);
-                if ($experience->region_id) {
-                    TripRegion::firstOrCreate([
-                        "trip_id" => $trip->id,
-                        "region_id" => $experience->region_id,
-                    ]);
-                }
-            }
-            session()->forget(['guest_chat', 'guest_trip']);
-        } else {
-            session()->forget(['guest_chat', 'guest_trip']);
+        // Something that could not come across is said, not dropped in silence.
+        if ($notes) {
+            session()->flash('error', implode(' ', $notes));
         }
 
         return match(true) {
             $user->isHct() => redirect('//' . config('app.admin_domain') . '/dashboard'),
             $user->isServiceProvider() => redirect("/sp/dashboard"),
+            $syncedTripId !== null => redirect("/home?trip_id={$syncedTripId}&tab=journey"),
             default => redirect("/home"),
         };
     }
