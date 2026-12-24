@@ -3782,7 +3782,8 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             }
         }
 
-        return $problems;
+        // The providers booked for a day follow it to its new date as well.
+        return array_merge($problems, app(SpAvailabilityService::class)->moveForTrip($trip));
     }
 
     /**
@@ -4208,6 +4209,7 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             $newDate = $trip->start_date ? $trip->start_date->copy()->addDays($i) : null;
             $day->update(["day_number" => $i + 1, "sort_order" => $i, "date" => $newDate]);
         }
+        app(SpAvailabilityService::class)->moveForTrip($trip);
 
         // Update trip end_date
         if ($trip->start_date) {
@@ -4622,6 +4624,7 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
         $trip->update(["status" => "cancelled", "stage" => "closed"]);
         // Free up any held room bookings.
         app(\App\Services\RoomAvailabilityService::class)->releaseForTrip($trip->id);
+        app(SpAvailabilityService::class)->releaseForTrip($trip->id);
         return response()->json(["success" => true]);
     }
 
@@ -7527,6 +7530,7 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             $this->createProviderInvoices($trip);
         } elseif ($newStatus === 'cancelled') {
             $room->releaseForTrip($trip->id);
+            app(SpAvailabilityService::class)->releaseForTrip($trip->id);
 
             // A cancelled trip is nobody's to ring about, and HECO agreed that
             // cancelling marks the lead Lost (answers, 2026-11-12, Q4), a won

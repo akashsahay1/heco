@@ -4,10 +4,12 @@ namespace App\Services;
 
 use App\Models\SpAvailability;
 use App\Models\ServiceProvider;
+use App\Models\Trip;
 use App\Services\SpMatchingService;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class SpAvailabilityService
 {
@@ -145,6 +147,50 @@ class SpAvailabilityService
         return SpAvailability::where('trip_day_service_id', $tripDayServiceId)
             ->where('source', 'trip_assignment')
             ->delete();
+    }
+
+    /**
+     * Free every provider a trip had booked, for a trip that is not going ahead.
+     */
+    public function releaseForTrip(int $tripId): int
+    {
+        return SpAvailability::where('trip_id', $tripId)
+            ->where('source', 'trip_assignment')
+            ->delete();
+    }
+
+    /**
+     * Put a trip's provider bookings on the dates its days now have.
+     *
+     * All are let go before any is booked again, so a provider on two days
+     * running is not refused by their own old booking.
+     *
+     * @return string[] a sentence per provider who is not free on the new date
+     */
+    public function moveForTrip(Trip $trip): array
+    {
+        return DB::transaction(function () use ($trip) {
+            $bookings = SpAvailability::with(['tripDayService.tripDay', 'serviceProvider'])
+                ->where('trip_id', $trip->id)
+                ->where('source', 'trip_assignment')
+                ->get();
+            $this->releaseForTrip($trip->id);
+
+            $problems = [];
+            foreach ($bookings as $booking) {
+                $date = $booking->tripDayService?->tripDay?->date;
+                if (! $date) continue;
+
+                try {
+                    $this->bookForTrip($booking->service_provider_id, $trip->id, $booking->trip_day_service_id, $date);
+                } catch (\RuntimeException $e) {
+                    $name = $booking->serviceProvider?->name ?: 'The provider';
+                    $problems[] = "{$name} is not free on " . Carbon::parse($date)->format('j M Y');
+                }
+            }
+
+            return $problems;
+        });
     }
 
     /**
