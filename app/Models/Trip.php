@@ -14,7 +14,7 @@ class Trip extends Model
         'adults', 'children', 'infants', 'start_date', 'end_date',
         'start_location', 'end_location', 'anchor_point', 'pickup_preference',
         'pickup_location', 'pickup_time',
-        'drop_location', 'drop_time', 'operations_notes',
+        'drop_location', 'drop_time', 'travel_legs', 'operations_notes',
         'accommodation_comfort', 'accommodation_provider_id', 'accommodation_pricing_id',
         'vehicle_comfort', 'vehicle_provider_id', 'vehicle_pricing_id',
         'guide_preference', 'guide_provider_id', 'guide_pricing_id',
@@ -35,6 +35,7 @@ class Trip extends Model
             'end_date' => 'date',
             'itinerary_hidden' => 'boolean',
             'other_preferences' => 'array',
+            'travel_legs' => 'array',
             'transport_cost' => 'decimal:2',
             'accommodation_cost' => 'decimal:2',
             'guide_cost' => 'decimal:2',
@@ -66,6 +67,32 @@ class Trip extends Model
         $used = (float) (clone $trips)->when($except, fn ($q) => $q->where('id', '!=', $except))->sum('credit_used');
 
         return max(0, round($kept - $used, 2));
+    }
+
+    /** What a travel leg can be by, as stored and as read. */
+    public const TRAVEL_MODES = ['flight' => 'Flight', 'train' => 'Train', 'bus' => 'Bus', 'other' => 'Other'];
+
+    /**
+     * The legs one way ('inbound' or 'outbound') in one line, for somebody who
+     * has to meet the group: "DEL - LEH, 02 Jul 2026, 12:20 PM (Flight AI 445)".
+     */
+    public function travelLine(string $direction): ?string
+    {
+        $lines = [];
+        foreach ($this->travel_legs ?: [] as $leg) {
+            if (($leg['direction'] ?? '') !== $direction) {
+                continue;
+            }
+            $when = array_filter([
+                $leg['route'] ?? null,
+                ! empty($leg['date']) ? \Carbon\Carbon::parse($leg['date'])->format('d M Y') : null,
+                ! empty($leg['time']) ? \Carbon\Carbon::parse($leg['time'])->format('g:i A') : null,
+            ]);
+            $by = trim((self::TRAVEL_MODES[$leg['mode'] ?? ''] ?? '') . ' ' . ($leg['number'] ?? ''));
+            $lines[] = trim(implode(', ', $when) . ($by !== '' ? ' (' . $by . ')' : ''));
+        }
+
+        return $lines ? implode('; ', $lines) : null;
     }
 
     protected static function booted(): void

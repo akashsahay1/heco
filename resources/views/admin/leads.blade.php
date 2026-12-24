@@ -104,6 +104,9 @@
                                 @if($l->stage === 'follow_up')
                                     <button class="btn btn-sm btn-outline-danger mark-lost" data-id="{{ $l->id }}" title="Mark Lost"><i class="bi bi-x"></i></button>
                                 @endif
+                                @if(auth()->user()?->isHctAdmin())
+                                    <button class="btn btn-sm btn-outline-danger delete-lead" data-id="{{ $l->id }}" title="Delete lead"><i class="bi bi-trash"></i></button>
+                                @endif
                             </td>
                         </tr>
                     @empty
@@ -252,6 +255,47 @@ $(document).on('click', '.mark-lost', function() {
         ajaxPost({ update_lead: 1, lead_id: id, stage: 'lost' }, function() {
             showAlert('Lead marked as Lost.', 'info');
             location.reload();
+        });
+    });
+});
+// Deleting takes the lead's trips and their payments with it (HECO,
+// 2026-12-24), so the box first says exactly what will go.
+$(document).on('click', '.delete-lead', function() {
+    var id = $(this).data('id');
+    var money = function(n) { return '&#8377;' + Number(n).toLocaleString('en-IN'); };
+    ajaxPost({ get_lead_delete_preview: 1, lead_id: id }, function(p) {
+        var html = '<div class="text-start small"><p class="mb-2"><strong>' + leadEsc(p.name) + '</strong>'
+            + (p.email ? ' (' + leadEsc(p.email) + ')' : '') + '</p>';
+        if (p.trips.length) {
+            html += '<p class="mb-1">These will be deleted too:</p><ul class="mb-2">';
+            p.trips.forEach(function(t) {
+                html += '<li>Trip ' + leadEsc(t.trip_id) + ' - ' + leadEsc(t.trip_name || 'no name')
+                    + ' (' + leadEsc((t.status || '').replace('_', ' ')) + ')</li>';
+            });
+            if (p.payments) html += '<li>' + p.payments + ' traveller payment' + (p.payments === 1 ? '' : 's') + ', ' + money(p.payments_total) + '</li>';
+            if (p.bills) html += '<li>' + p.bills + ' provider bill' + (p.bills === 1 ? '' : 's') + ', ' + money(p.bills_paid) + ' already paid to them</li>';
+            html += '</ul>';
+            if (p.trips.some(function(t) { return t.status === 'confirmed' || t.status === 'running'; })) {
+                html += '<p class="mb-2 text-danger">A booked trip is among them. Its providers are not told, so inform them yourself.</p>';
+            }
+        } else {
+            html += '<p class="mb-2">No trip goes with this lead.</p>';
+        }
+        html += '<p class="mb-0 fw-bold">This cannot be undone.</p></div>';
+        Swal.fire({
+            title: 'Delete this lead?',
+            html: html,
+            icon: 'warning',
+            showCancelButton: true,
+            focusCancel: true,
+            confirmButtonColor: '#dc3545',
+            cancelButtonColor: '#6c757d',
+            confirmButtonText: 'Delete'
+        }).then(function(result) {
+            if (!result.isConfirmed) return;
+            ajaxPost({ delete_lead: 1, lead_id: id, key: p.key }, function() {
+                location.reload();
+            });
         });
     });
 });

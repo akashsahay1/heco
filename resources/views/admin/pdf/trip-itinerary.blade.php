@@ -44,6 +44,22 @@
     .trip-info .value {
         font-weight: bold;
     }
+    .travel-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 20px;
+    }
+    .travel-table th {
+        background: #79a09f;
+        color: white;
+        text-align: left;
+        padding: 5px 8px;
+        font-size: 11px;
+    }
+    .travel-table td {
+        border-bottom: 1px solid #dee2e6;
+        padding: 5px 8px;
+    }
     .day-section {
         margin-bottom: 15px;
         page-break-inside: avoid;
@@ -225,7 +241,7 @@
                 <td class="value" colspan="3">{{ is_array($trip->other_preferences) ? implode(', ', $trip->other_preferences) : $trip->other_preferences }}</td>
             </tr>
         @endif
-        @if($trip->pickup_location || $trip->drop_location)
+        @if(empty($trip->travel_legs) && ($trip->pickup_location || $trip->drop_location))
             <tr>
                 <td class="label">Pickup</td>
                 <td class="value">{{ $trip->pickup_location ?? '-' }}{{ $trip->pickup_time ? ' at ' . substr($trip->pickup_time, 0, 5) : '' }}</td>
@@ -235,6 +251,24 @@
         @endif
     </table>
 </div>
+
+{{-- The flights and trains (HECO's feedback, 2026-12-24) --}}
+@if(! empty($trip->travel_legs))
+    <div class="section-title">Travel Details</div>
+    <table class="travel-table">
+        <tr><th></th><th>By</th><th>Number</th><th>From - To</th><th>Date</th><th>Time</th></tr>
+        @foreach($trip->travel_legs as $leg)
+            <tr>
+                <td><strong>{{ $loop->first || $trip->travel_legs[$loop->index - 1]['direction'] !== $leg['direction'] ? ucfirst($leg['direction']) : '' }}</strong></td>
+                <td>{{ \App\Models\Trip::TRAVEL_MODES[$leg['mode']] ?? '' }}</td>
+                <td>{{ $leg['number'] ?: '-' }}</td>
+                <td>{{ $leg['route'] ?: '-' }}</td>
+                <td>{{ $leg['date'] ? \Carbon\Carbon::parse($leg['date'])->format('d M Y') : '-' }}</td>
+                <td>{{ $leg['time'] ? \Carbon\Carbon::parse($leg['time'])->format('g:i A') : '-' }}</td>
+            </tr>
+        @endforeach
+    </table>
+@endif
 
 {{-- 3. Day-by-Day Itinerary --}}
 <div class="section-title">Day-by-Day Itinerary</div>
@@ -266,7 +300,7 @@
                         <div class="exp-row">
                             <span class="exp-name">{{ $dayExp->experience->name ?? 'Experience' }}</span>
                             @if($dayExp->start_time)
-                                <span class="text-muted" style="margin-left: 8px;">{{ substr($dayExp->start_time, 0, 5) }}@if($dayExp->end_time) - {{ substr($dayExp->end_time, 0, 5) }}@endif</span>
+                                <span class="text-muted" style="margin-left: 8px;">{{ \Carbon\Carbon::parse($dayExp->start_time)->format('g:i A') }}@if($dayExp->end_time) - {{ \Carbon\Carbon::parse($dayExp->end_time)->format('g:i A') }}@endif</span>
                             @endif
                             @if($dayExp->experience && $dayExp->experience->short_description)
                                 <br><span class="text-muted" style="font-size: 10px;">{{ Str::limit($dayExp->experience->short_description, 150) }}</span>

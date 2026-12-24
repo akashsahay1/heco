@@ -2034,7 +2034,7 @@ jQuery(function() {
             var dayTime = '';
             if (day.experiences && day.experiences.length) {
                 var firstDe2 = day.experiences[0];
-                if (firstDe2.start_time) dayTime = firstDe2.start_time.slice(0, 5) + (firstDe2.end_time ? ' - ' + firstDe2.end_time.slice(0, 5) : '');
+                if (firstDe2.start_time) dayTime = clock12(firstDe2.start_time) + (firstDe2.end_time ? ' - ' + clock12(firstDe2.end_time) : '');
             }
 
             // Header row (title on left, time + actions on right)

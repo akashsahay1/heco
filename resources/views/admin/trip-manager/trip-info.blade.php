@@ -113,29 +113,40 @@
                     </div>
                 </div>
 
-                {{-- 3. Pickup / Drop --}}
+                {{-- 3. Pickup / Drop: every flight and train of the group, one line
+                     each (HECO's feedback, 2026-12-24). The boxes carry no name;
+                     travelLegs() in layout.blade.php reads them. --}}
                 <div class="card mb-3">
                     <div class="card-header py-2">
                         <h6 class="mb-0"><i class="bi bi-geo-alt"></i> Pickup / Drop Details</h6>
                     </div>
                     <div class="card-body">
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-2" id="travelTable" style="min-width: 640px;">
+                                <thead>
+                                    <tr class="small">
+                                        <th class="px-1" style="width: 16%;">Direction</th>
+                                        <th class="px-1" style="width: 13%;">Type</th>
+                                        <th class="px-1" style="width: 15%;">Number</th>
+                                        <th class="px-1">From - To</th>
+                                        <th class="px-1" style="width: 16%;">Date</th>
+                                        <th class="px-1" style="width: 15%;">Time</th>
+                                        <th class="px-1" style="width: 34px;"></th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 mb-2">
+                            <button type="button" class="btn btn-sm btn-outline-primary" id="travelAdd"><i class="bi bi-plus-lg"></i> Add line</button>
+                            <button type="button" class="btn btn-sm btn-success" id="travelSave">Save travel details</button>
+                        </div>
+                        @if(empty($trip->travel_legs) && ($trip->pickup_location || $trip->drop_location))
+                            <p class="small text-muted mb-2">Written earlier -
+                                Pickup: {{ $trip->pickup_location ?: '-' }}{{ $trip->pickup_time ? ' at ' . \Carbon\Carbon::parse($trip->pickup_time)->format('g:i A') : '' }},
+                                Drop: {{ $trip->drop_location ?: '-' }}{{ $trip->drop_time ? ' at ' . \Carbon\Carbon::parse($trip->drop_time)->format('g:i A') : '' }}</p>
+                        @endif
                         <div class="row g-2">
-                            <div class="col-md-6">
-                                <label class="form-label small fw-bold">Pickup Location</label>
-                                <input type="text" class="form-control form-control-sm" name="pickup_location" value="{{ $trip->pickup_location }}">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small fw-bold">Pickup Time</label>
-                                <input type="time" class="form-control form-control-sm" name="pickup_time" value="{{ $trip->pickup_time ? substr($trip->pickup_time, 0, 5) : '' }}">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small fw-bold">Drop Location</label>
-                                <input type="text" class="form-control form-control-sm" name="drop_location" value="{{ $trip->drop_location }}">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small fw-bold">Drop Time</label>
-                                <input type="time" class="form-control form-control-sm" name="drop_time" value="{{ $trip->drop_time ? substr($trip->drop_time, 0, 5) : '' }}">
-                            </div>
                             <div class="col-12">
                                 <label class="form-label small fw-bold">Operations Notes</label>
                                 <textarea class="form-control form-control-sm" name="operations_notes" rows="2">{{ $trip->operations_notes }}</textarea>

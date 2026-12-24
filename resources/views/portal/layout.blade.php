@@ -253,6 +253,12 @@
     <script src="{{ url('js/air-datepicker-en.js') }}"></script>
     <script src="{{ url('js/custom-select.js') }}?v={{ time() }}"></script>
     <script>
+    // A stored 24-hour time as people read it: "14:30:00" is 2:30 PM.
+    function clock12(t) {
+        var p = String(t || '').split(':'), h = parseInt(p[0], 10);
+        if (isNaN(h)) return '';
+        return (h % 12 || 12) + ':' + (p[1] || '00') + ' ' + (h < 12 ? 'AM' : 'PM');
+    }
     jQuery(function() {
         // CSRF Setup
         jQuery.ajaxSetup({

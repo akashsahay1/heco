@@ -569,12 +569,90 @@ $('#cancelTripSave').on('click', function() {
     });
 });
 
+// A stored 24-hour time as people read it: "14:30:00" is 2:30 PM.
+function clock12(t) {
+    var p = String(t || '').split(':'), h = parseInt(p[0], 10);
+    if (isNaN(h)) return '';
+    return (h % 12 || 12) + ':' + (p[1] || '00') + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
+// The travel table: every flight and train of the group (HECO, 2026-12-24).
+function travelRow(leg) {
+    var opt = function(v, label, now) { return '<option value="' + v + '"' + (v === now ? ' selected' : '') + '>' + label + '</option>'; };
+    var mode = leg.mode || 'flight', dir = leg.direction || 'inbound';
+    var $tr = $('<tr>'
+        + '<td class="px-1"><select class="form-select form-select-sm tl-direction" aria-label="Direction">' + opt('inbound', 'Inbound', dir) + opt('outbound', 'Outbound', dir) + '</select></td>'
+        + '<td class="px-1"><select class="form-select form-select-sm tl-mode" aria-label="Type">' + opt('flight', 'Flight', mode) + opt('train', 'Train', mode) + opt('bus', 'Bus', mode) + opt('other', 'Other', mode) + '</select></td>'
+        + '<td class="px-1"><input type="text" class="form-control form-control-sm tl-number" maxlength="40" aria-label="Flight or train number"></td>'
+        + '<td class="px-1"><input type="text" class="form-control form-control-sm tl-route" maxlength="120" placeholder="DEL - LEH" aria-label="From - To"></td>'
+        + '<td class="px-1"><input type="text" class="form-control form-control-sm tl-date" placeholder="dd-mm-yyyy" autocomplete="off" readonly aria-label="Date"></td>'
+        + '<td class="px-1"><input type="time" class="form-control form-control-sm tl-time" aria-label="Time"></td>'
+        + '<td class="px-1"><button type="button" class="btn btn-sm btn-outline-danger tl-remove" title="Remove line"><i class="bi bi-x"></i></button></td></tr>');
+    $tr.find('.tl-number').val(leg.number || '');
+    $tr.find('.tl-route').val(leg.route || '');
+    $tr.find('.tl-time').val(leg.time || '');
+    $('#travelTable tbody').append($tr);
+    var $date = $tr.find('.tl-date').attr('data-iso', leg.date || '');
+    var picker = new AirDatepicker($date[0], {
+        locale: window.airDatepickerEn,
+        dateFormat: 'dd-MM-yyyy',
+        autoClose: true,
+        position: 'bottom left',
+        buttons: ['clear'],
+        selectedDates: leg.date ? [new Date(leg.date + 'T00:00:00')] : [],
+        // An empty box opens on the month the trip starts in.
+        startDate: new Date(leg.date || @json($trip->start_date?->format('Y-m-d')) || Date.now()),
+        onSelect: function(o) {
+            var d = o.date;
+            $date.attr('data-iso', d ? d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') : '');
+        }
+    });
+    $tr.data('picker', picker);
+}
+function travelLegs() {
+    return JSON.stringify($('#travelTable tbody tr').map(function() {
+        var $r = $(this);
+        return {
+            direction: $r.find('.tl-direction').val(),
+            mode: $r.find('.tl-mode').val(),
+            number: $r.find('.tl-number').val().trim(),
+            route: $r.find('.tl-route').val().trim(),
+            date: $r.find('.tl-date').attr('data-iso'),
+            time: $r.find('.tl-time').val()
+        };
+    }).get());
+}
+(@json($trip->travel_legs ?: [[]])).forEach(function(leg) { travelRow(leg); });
+$('#travelAdd').on('click', function() {
+    // The next leg is mostly the same way and by the same means as the last.
+    var $last = $('#travelTable tbody tr:last');
+    travelRow({ direction: $last.find('.tl-direction').val(), mode: $last.find('.tl-mode').val() });
+    $('#travelTable tbody tr:last .tl-number').trigger('focus');
+});
+$('#travelTable').on('click', '.tl-remove', function() {
+    var $tr = $(this).closest('tr');
+    if ($tr.data('picker')) $tr.data('picker').destroy();
+    $tr.remove();
+});
+// Its own save, because it stays open on a paid trip: tickets are mostly
+// booked after the traveller has paid.
+$('#travelSave').on('click', function() {
+    var $btn = $(this).prop('disabled', true);
+    ajaxPost({ save_travel_legs: 1, trip_id: tripId, travel_legs: travelLegs() }, function() {
+        $btn.prop('disabled', false);
+        showAlert('Travel details saved!');
+    }, function(xhr) {
+        $btn.prop('disabled', false);
+        showAlert((xhr.responseJSON && xhr.responseJSON.error) || 'Could not save the travel details.', 'danger');
+    });
+});
+
 $('#tripInfoForm').on('submit', function(e) {
     e.preventDefault();
     // Enter in a margin box fires its change and then this. Without clearing
     // the timer the change had started, the form was saved twice.
     clearTimeout(tmMarginTimer);
-    var data = { update_trip_info: 1, trip_id: tripId };
+    var data = { update_trip_info: 1, trip_id: tripId, travel_legs: travelLegs() };
     // The two payment boxes live inside this form; their fields are theirs.
     $(this).find('[name]').not('#addPaymentForm [name], #addSpPaymentForm [name]').each(function() {
         data[$(this).attr('name')] = $(this).val();
@@ -922,7 +1000,7 @@ function loadItinerary() {
                                 + '</div>';
                         }
                         html += '</span>';
-                        if (de.start_time) html += '<small class="text-muted me-2">' + de.start_time + '</small>';
+                        if (de.start_time) html += '<small class="text-muted me-2">' + clock12(de.start_time) + '</small>';
                         if (de.total_cost > 0) html += '<small class="text-success me-2">&#8377;' + Number(de.total_cost).toLocaleString('en-IN') + '</small>';
                         if (!isLocked) html += '<button class="btn btn-sm btn-outline-danger btn-rm-day-exp" data-id="' + de.id + '"><i class="bi bi-x"></i></button>';
                         html += '</div>';

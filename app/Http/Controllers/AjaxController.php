@@ -715,6 +715,9 @@ class AjaxController extends Controller
         'save_region' => 'hct',
         'toggle_region' => 'hct',
         'delete_region' => 'hct',
+        'save_travel_legs' => 'hct',
+        'get_lead_delete_preview' => 'administrator',
+        'delete_lead' => 'administrator',
         'bulk_delete_regions' => 'hct',
         // CURRENCY (pricing-sensitive -> admin for writes)
         'get_currencies_list' => 'hct',
@@ -1562,6 +1565,15 @@ class AjaxController extends Controller
             }
             if ($request->has('get_leads')) {
                 return $this->getLeads($request);
+            }
+            if ($request->has('save_travel_legs')) {
+                return $this->saveTravelLegs($request);
+            }
+            if ($request->has('get_lead_delete_preview')) {
+                return $this->getLeadDeletePreview($request);
+            }
+            if ($request->has('delete_lead')) {
+                return $this->deleteLead($request);
             }
             if ($request->has('update_lead')) {
                 return $this->updateLead($request);
@@ -7046,6 +7058,33 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
         return response()->json($leads);
     }
 
+    /** What deleting this lead would take with it, for the box that asks. */
+    protected function getLeadDeletePreview(Request $request): JsonResponse
+    {
+        return response()->json(app(LeadService::class)->deletionOf(Lead::findOrFail($request->lead_id)));
+    }
+
+    /**
+     * Delete a lead with its trips and their payments (HECO's feedback,
+     * 2026-12-24). The page sends back the key of what it showed; if a trip or
+     * a payment has come or gone since, nothing is deleted.
+     */
+    protected function deleteLead(Request $request): JsonResponse
+    {
+        // Asked here as well: this cannot be undone.
+        if (! Auth::user()?->isHctAdmin()) {
+            return response()->json(['error' => 'Only an administrator can delete a lead.'], 403);
+        }
+        $lead = Lead::findOrFail($request->lead_id);
+        $gone = app(LeadService::class)->deleteWithTrips($lead, (string) $request->key);
+        if (! $gone) {
+            return response()->json(['error' => 'Something changed on this lead since you opened it. Please check and delete again.'], 409);
+        }
+        $this->logActivity('lead_deleted', 'Lead', $lead->id, \Illuminate\Support\Arr::except($gone, ['key']));
+
+        return response()->json(['success' => true]);
+    }
+
     protected function updateLead(Request $request): JsonResponse
     {
         $lead = Lead::findOrFail($request->lead_id);
@@ -8764,8 +8803,9 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             'children' => (int) $trip->children,
             'infants' => (int) $trip->infants,
             'traveller_origin' => $trip->traveller_origin,
-            'pickup_location' => $trip->pickup_location,
-            'drop_location' => $trip->drop_location,
+            // The travel table, or the single pickup and drop of an older trip.
+            'pickup_location' => $trip->travelLine('inbound') ?: $trip->pickup_location,
+            'drop_location' => $trip->travelLine('outbound') ?: $trip->drop_location,
             'notes' => $trip->operations_notes,
         ];
     }
@@ -11446,6 +11486,75 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
         }
     }
 
+    /**
+     * The travel table as the page sends it: a JSON list of rows. Rows with
+     * nothing written in them are dropped.
+     *
+     * @return array{0: ?array, 1: ?string} the rows, or what is wrong with them
+     */
+    private function readTravelLegs($sent): array
+    {
+        $rows = is_string($sent) ? json_decode($sent ?: '[]', true) : $sent;
+        if (! is_array($rows)) {
+            return [null, 'The travel details could not be read. Please try again.'];
+        }
+
+        $legs = [];
+        foreach (array_values($rows) as $row) {
+            $text = fn (string $key) => is_scalar($row[$key] ?? null) ? trim((string) $row[$key]) : '';
+            $leg = [
+                'direction' => $text('direction') === 'outbound' ? 'outbound' : 'inbound',
+                'mode' => array_key_exists($text('mode'), Trip::TRAVEL_MODES) ? $text('mode') : 'flight',
+                'number' => $text('number'),
+                'route' => $text('route'),
+                'date' => $text('date'),
+                'time' => $text('time'),
+            ];
+            if ($leg['number'] . $leg['route'] . $leg['date'] . $leg['time'] === '') {
+                continue;
+            }
+            $line = 'Travel details, line ' . (count($legs) + 1) . ': ';
+            if (mb_strlen($leg['number']) > 40 || mb_strlen($leg['route']) > 120) {
+                return [null, $line . 'the number or the From - To is too long.'];
+            }
+            if ($leg['date'] !== '' && ! (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $leg['date'], $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1]))) {
+                return [null, $line . 'that is not a date.'];
+            }
+            if ($leg['time'] !== '' && ! preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $leg['time'])) {
+                return [null, $line . 'that is not a time.'];
+            }
+            $legs[] = $leg;
+        }
+        if (count($legs) > 40) {
+            return [null, 'A trip can hold up to 40 travel lines.'];
+        }
+
+        return [$legs ?: null, null];
+    }
+
+    /**
+     * Save the travel table on its own.
+     *
+     * Not one of LOCK_EDIT_KEYS on purpose: tickets are mostly booked after
+     * the traveller has paid, and the table changes neither the price nor the
+     * itinerary. Only a closed trip refuses it.
+     */
+    protected function saveTravelLegs(Request $request): JsonResponse
+    {
+        $trip = Trip::findOrFail($request->trip_id);
+        if ($trip->stage === 'closed') {
+            return response()->json(['error' => 'This trip is closed and can no longer be edited.'], 423);
+        }
+        [$legs, $error] = $this->readTravelLegs($request->travel_legs);
+        if ($error) {
+            return response()->json(['error' => $error], 422);
+        }
+        $trip->update(['travel_legs' => $legs]);
+        $this->logActivity('trip_updated', 'Trip', $trip->id, ['fields' => ['travel_legs']]);
+
+        return response()->json(['success' => true, 'travel_legs' => $legs ?: []]);
+    }
+
     protected function updateTripInfo(Request $request): JsonResponse
     {
         $trip = Trip::findOrFail($request->trip_id);
@@ -11502,6 +11611,13 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
                 $hour = $hour % 12 + (strtolower($m[3]) === 'p' ? 12 : 0);
             }
             $data[$timeKey] = sprintf('%02d:%02d:00', $hour, $minute);
+        }
+
+        if ($request->has('travel_legs')) {
+            [$data['travel_legs'], $legError] = $this->readTravelLegs($request->travel_legs);
+            if ($legError) {
+                return response()->json(["error" => $legError], 422);
+            }
         }
 
         // Convert empty date strings to null to avoid MySQL date format errors

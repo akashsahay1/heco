@@ -3,8 +3,11 @@
 namespace App\Services;
 
 use App\Models\Lead;
+use App\Models\SpPayment;
 use App\Models\Trip;
 use App\Models\TravellerPayment;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class LeadService
 {
@@ -78,6 +81,94 @@ class LeadService
             'stage' => 'follow_up',
             'enquiry_date' => now(),
         ]);
+    }
+
+    /**
+     * The trips that go with this lead: the one it holds, and the further
+     * trips of the same person that joined it (see leadForNewTrip).
+     *
+     * A trip another lead holds is never one of them. A further trip belongs
+     * to the lead that was the person's newest when the trip was made.
+     */
+    public function tripsOf(Lead $lead): Collection
+    {
+        $heldElsewhere = Lead::whereNotNull('trip_id')->whereKeyNot($lead->id)->pluck('trip_id');
+        $trips = Trip::whereNotIn('id', $heldElsewhere)
+            ->where(function ($q) use ($lead) {
+                $q->where('id', $lead->trip_id);
+                if ($lead->user_id) {
+                    $q->orWhere('user_id', $lead->user_id);
+                }
+            })
+            ->orderBy('id')
+            ->get();
+
+        $leads = $lead->user_id ? Lead::where('user_id', $lead->user_id)->orderBy('id')->get() : collect([$lead]);
+
+        return $trips->filter(function (Trip $trip) use ($lead, $leads) {
+            if ($trip->id === $lead->trip_id) {
+                return true;
+            }
+            $newest = $leads->filter(fn ($l) => $l->created_at <= $trip->created_at)->last() ?? $leads->first();
+
+            return $newest->id === $lead->id;
+        })->values();
+    }
+
+    /** What deleting this lead takes with it. */
+    public function deletionOf(Lead $lead): array
+    {
+        $trips = $this->tripsOf($lead);
+        $ids = $trips->pluck('id');
+        $payments = TravellerPayment::whereIn('trip_id', $ids)->orderBy('id')->get();
+        $paid = $payments->where('payment_status', 'paid');
+        $bills = SpPayment::whereIn('trip_id', $ids)->orderBy('id')->get();
+
+        return [
+            'name' => $lead->travellerName(),
+            'email' => $lead->travellerEmail(),
+            'trips' => $trips->map(fn ($t) => [
+                'trip_id' => $t->trip_id, 'trip_name' => $t->trip_name, 'status' => $t->status,
+            ])->all(),
+            'payments' => $paid->count(),
+            'payments_total' => round((float) $paid->sum('amount'), 2),
+            'bills' => $bills->count(),
+            'bills_paid' => round((float) $bills->sum('amount_paid'), 2),
+            'key' => md5(json_encode([
+                $lead->id,
+                $trips->map(fn ($t) => [$t->id, $t->status])->all(),
+                $payments->map(fn ($p) => [$p->id, (string) $p->amount, $p->payment_status])->all(),
+                $bills->map(fn ($b) => [$b->id, (string) $b->amount_due, (string) $b->amount_paid])->all(),
+            ])),
+        ];
+    }
+
+    /**
+     * Delete a lead, its trips and every payment on them, for good. The
+     * traveller's account stays. Returns what went, or null, with nothing
+     * deleted, when that is no longer what $key was shown for.
+     */
+    public function deleteWithTrips(Lead $lead, string $key): ?array
+    {
+        return DB::transaction(function () use ($lead, $key) {
+            $going = $this->deletionOf($lead);
+            if (! hash_equals($going['key'], $key)) {
+                return null;
+            }
+            $ids = $this->tripsOf($lead)->pluck('id');
+            // The database would only unhook these from the trip and leave
+            // them behind, so they go first. Days, services, rooms and the
+            // chat go with the trip itself.
+            TravellerPayment::whereIn('trip_id', $ids)->delete();
+            SpPayment::whereIn('trip_id', $ids)->delete();
+            foreach ($ids as $id) {
+                app(SpAvailabilityService::class)->releaseForTrip($id);
+            }
+            $lead->delete();
+            Trip::whereIn('id', $ids)->delete();
+
+            return $going;
+        });
     }
 
     public function updateInteraction(Lead $lead, string $mode, ?string $notes = null): void

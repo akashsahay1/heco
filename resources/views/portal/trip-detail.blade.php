@@ -200,7 +200,7 @@ jQuery(function() {
             var dayTime = '';
             if (day.experiences && day.experiences.length) {
                 var de0 = day.experiences[0];
-                if (de0.start_time) dayTime = de0.start_time.slice(0, 5) + (de0.end_time ? ' - ' + de0.end_time.slice(0, 5) : '');
+                if (de0.start_time) dayTime = clock12(de0.start_time) + (de0.end_time ? ' - ' + clock12(de0.end_time) : '');
             }
 
             html += '<div class="td-day">';
