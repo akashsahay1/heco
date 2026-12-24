@@ -1095,8 +1095,9 @@ $('#searchExpBtn').on('click', function() {
     }, function(resp) {
         var html = '';
         if (resp.experiences && resp.experiences.length) {
+            html += '<p class="text-muted small mb-1">Drag one onto a day, or select a day and press +.</p>';
             resp.experiences.forEach(function(e) {
-                html += '<div class="border rounded p-2 mb-1">';
+                html += '<div class="border rounded p-2 mb-1 exp-drag" draggable="true" data-id="' + e.id + '" style="cursor:grab" title="Drag onto a day">';
                 html += '<div class="d-flex justify-content-between align-items-start">';
                 html += '<div>';
                 html += '<strong class="small">' + e.name + '</strong>';
@@ -1118,14 +1119,54 @@ $('#searchExpInput').on('keypress', function(e) {
     if (e.which === 13) { e.preventDefault(); $('#searchExpBtn').click(); }
 });
 
-$(document).on('click', '.add-exp-to-day', function() {
-    var expId = $(this).data('id');
-    var dayId = $('#targetDaySelect').val();
-    if (!dayId) { showAlert('Select a target day first', 'warning'); return; }
+function addExperienceToDay(expId, dayId) {
     ajaxPost({ add_experience_to_day: 1, trip_id: tripId, day_id: dayId, experience_id: expId }, function() {
         loadItinerary();
         showAlert('Experience added to day!');
     });
+}
+
+$(document).on('click', '.add-exp-to-day', function() {
+    var dayId = $('#targetDaySelect').val();
+    if (!dayId) { showAlert('Select a target day first', 'warning'); return; }
+    addExperienceToDay($(this).data('id'), dayId);
+});
+
+// An experience can also be dragged from the search results onto a day. Only
+// a drag that began on a result counts, so a dragged file or piece of text
+// dropped on a day does nothing.
+var draggedExpId = null;
+function markDropDay($day) {
+    $('.day-block').not($day).removeClass('border-primary bg-light');
+    $day.addClass('border-primary bg-light');
+}
+$(document).on('dragstart', '.exp-drag', function(e) {
+    draggedExpId = $(this).data('id');
+    e.originalEvent.dataTransfer.effectAllowed = 'copy';
+    // Firefox starts no drag without data on it.
+    e.originalEvent.dataTransfer.setData('text/plain', $(this).find('strong').first().text());
+});
+$(document).on('dragend', '.exp-drag', function() {
+    draggedExpId = null;
+    markDropDay($());
+});
+$(document).on('dragover', '.day-block', function(e) {
+    if (!draggedExpId) return;
+    e.preventDefault();
+    e.originalEvent.dataTransfer.dropEffect = 'copy';
+    markDropDay($(this));
+});
+$(document).on('dragleave', '.day-block', function(e) {
+    if (!this.contains(e.originalEvent.relatedTarget)) $(this).removeClass('border-primary bg-light');
+});
+$(document).on('drop', '.day-block', function(e) {
+    if (!draggedExpId) return;
+    e.preventDefault();
+    var expId = draggedExpId, dayId = $(this).data('day-id');
+    draggedExpId = null;
+    markDropDay($());
+    selectDay(dayId);
+    addExperienceToDay(expId, dayId);
 });
 
 $('#btnAddTripDay').on('click', function() {
