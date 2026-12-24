@@ -144,6 +144,76 @@
                     </div>
                 </div>
 
+                {{-- Transport and guide for several days at once, instead of adding
+                     them day by day (HECO's feedback, 2026-12-23). The fields carry
+                     no name, so Save Changes never sends them. --}}
+                <div class="card mb-3">
+                    <div class="card-header py-2">
+                        <h6 class="mb-0"><i class="bi bi-car-front"></i> Transport / Guide for the Whole Trip</h6>
+                    </div>
+                    <div class="card-body">
+                        @php $tsDays = $trip->tripDays->pluck('day_number')->sort()->values(); @endphp
+                        @if($tsDays->isEmpty())
+                            <div class="small text-muted">Add the days in the Trip Itinerary tab first. Then a vehicle or guide can be put on all of them here.</div>
+                        @else
+                            <div class="row g-2">
+                                <div class="col-md-4">
+                                    <label class="form-label small fw-bold">Service</label>
+                                    <select class="form-select form-select-sm custom-select" id="tsType">
+                                        <option value="transport">Transport</option>
+                                        <option value="guide">Guide</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-8">
+                                    <label class="form-label small fw-bold">Service Provider</label>
+                                    <select class="form-select form-select-sm custom-select" id="tsProvider">
+                                        <option value="">Choose a provider</option>
+                                        @foreach($providers as $p)
+                                            <option value="{{ $p->id }}">{{ $p->name }} ({{ $p->provider_type }})</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                                <div class="col-12">
+                                    <label class="form-label small fw-bold">Description for customer</label>
+                                    <input type="text" class="form-control form-control-sm" id="tsDesc" maxlength="255" placeholder="e.g. Innova with driver">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small fw-bold">From day</label>
+                                    <select class="form-select form-select-sm custom-select" id="tsFromDay">
+                                        @foreach($tsDays as $n)
+                                            <option value="{{ $n }}">Day {{ $n }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small fw-bold">To day</label>
+                                    <select class="form-select form-select-sm custom-select" id="tsToDay">
+                                        @foreach($tsDays as $n)
+                                            <option value="{{ $n }}" @selected($loop->last)>Day {{ $n }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small fw-bold">Cost per day</label>
+                                    <input type="number" class="form-control form-control-sm" id="tsCost" min="0" step="0.01">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small fw-bold">Charged</label>
+                                    <select class="form-select form-select-sm custom-select" id="tsBasis">
+                                        <option value="flat">Whole group</option>
+                                        <option value="per_person">Per person</option>
+                                    </select>
+                                </div>
+                                <div class="col-12 d-flex align-items-center gap-2">
+                                    <button type="button" class="btn btn-sm btn-success" id="tsAddBtn"><i class="bi bi-plus"></i> Add to these days</button>
+                                    <span class="small text-muted" id="tsTotal"></span>
+                                </div>
+                                <div class="col-12 small text-muted">It goes on each day as its own line, so one day can still be changed or removed in the Trip Itinerary tab.</div>
+                            </div>
+                        @endif
+                    </div>
+                </div>
+
                 {{-- 4. Travel Preferences --}}
                 <div class="card mb-3">
                     <div class="card-header py-2">
@@ -156,7 +226,7 @@
                             // accommodation_comfort / vehicle_comfort / guide_preference also drive
                             // provider filtering, so these must stay populated.
                             $prefOptions = \App\Models\SystemList::whereIn('list_type', [
-                                    'accommodation_comfort', 'vehicle_comfort', 'guide_preference', 'travel_pace',
+                                    'accommodation_comfort', 'vehicle_comfort', 'guide_preference', 'travel_pace', 'budget_sensitivity',
                                 ])
                                 ->where('is_active', true)
                                 ->orderBy('sort_order')

@@ -42,6 +42,7 @@ class PreferenceListsSeeder extends Seeder
                 'Local Guide'                => 'Local guide, basic English or via translator. Strong on local knowledge, lighter on language. ~0.7× standard guide rate.',
                 'English-speaking'           => 'Fluent English guide — HECO default for international travellers. 1.0× rate.',
                 'Certified/Expert'           => 'Trekking guide certified by IMF / AMG, or domain expert (botanist, photographer, historian). ~1.5× standard.',
+                'Other language speaking guide' => 'Guide fluent in a language other than English, such as French or German. Write the language in Other Preferences.',
             ],
             'travel_pace' => [
                 'Relaxed'                    => 'Long sleep-ins, 1-2 activities per day, plenty of downtime. Suits families with kids, older travellers, or anyone wanting to soak it in. ~0.9× rate.',

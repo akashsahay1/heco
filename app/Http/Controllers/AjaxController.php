@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Models\Region;
 use App\Models\ServiceProvider;
 use App\Models\SpPricing;
+use App\Models\SpRoomBooking;
 use App\Models\Experience;
 use App\Models\ExperienceRoomRate;
 use App\Models\RegenerativeProject;
@@ -746,6 +747,7 @@ class AjaxController extends Controller
         'remove_trip_day' => 'hct',
         'get_day_services' => 'hct',
         'add_day_service' => 'hct',
+        'add_service_to_days' => 'hct',
         'edit_day_service' => 'hct',
         'set_service_actual_cost' => 'hct',
         'cancel_trip' => 'hct',
@@ -831,7 +833,7 @@ class AjaxController extends Controller
         'update_trip_info', 'update_travel_preferences',
         'add_experience_to_day', 'remove_experience_from_day',
         'add_trip_day', 'remove_trip_day', 'reorder_trip_days',
-        'add_day_service', 'edit_day_service', 'remove_day_service',
+        'add_day_service', 'add_service_to_days', 'edit_day_service', 'remove_day_service',
         'change_day_service_provider',
         // Traveller portal-builder edits - these mutate the same trip's
         // itinerary / pax / dates (the price basis), so a paid or closed trip
@@ -1760,6 +1762,9 @@ class AjaxController extends Controller
             }
             if ($request->has('add_day_service')) {
                 return $this->addDayService($request);
+            }
+            if ($request->has('add_service_to_days')) {
+                return $this->addServiceToDays($request);
             }
             if ($request->has('set_itinerary_visibility')) {
                 return $this->setItineraryVisibility($request);
@@ -12087,6 +12092,7 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             // Each is optional on its own, so the type picker and the
             // title editor can each send only what they changed.
             'day_type' => 'sometimes|required|in:' . implode(',', TripDay::TYPES),
+            'destination' => 'sometimes|nullable|string|max:255',
             'title' => 'sometimes|nullable|string|max:255',
             'description' => 'sometimes|nullable|string|max:2000',
         ]);
@@ -12102,6 +12108,9 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             return response()->json(['error' => 'This trip is paid or closed, so what a day costs cannot change.'], 423);
         }
 
+        if (array_key_exists('destination', $data)) {
+            $data['destination'] = trim((string) $data['destination']) ?: null;
+        }
         if (array_key_exists('title', $data)) {
             $data['title'] = trim((string) $data['title']) ?: null;
         }
@@ -12448,6 +12457,69 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
         return $bill;
     }
 
+    /**
+     * The same vehicle or guide on several days at once.
+     *
+     * Written as one line on each day, so every day keeps its own cost and can
+     * be changed or removed alone, and the providers' bills add up as they do
+     * for lines put on by hand (HECO's feedback, 2026-12-23).
+     */
+    protected function addServiceToDays(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'trip_id' => 'required|integer|exists:trips,id',
+            'service_type' => 'required|in:transport,guide',
+            'service_provider_id' => 'required|integer|exists:service_providers,id',
+            'description' => 'nullable|string|max:255',
+            'cost' => 'required|numeric|min:0|max:99999999',
+            'price_basis' => 'nullable|in:flat,per_person',
+            'from_day' => 'required|integer|min:1',
+            'to_day' => 'required|integer|gte:from_day',
+        ], [
+            'service_provider_id.required' => 'Choose the service provider.',
+            'cost.required' => 'Give the cost per day.',
+            'to_day.gte' => 'The last day cannot be before the first.',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['error' => $validator->errors()->first()], 422);
+        }
+
+        $trip = Trip::findOrFail($request->trip_id);
+        $days = $trip->tripDays()->whereBetween('day_number', [(int) $request->from_day, (int) $request->to_day])->get();
+        if ($days->isEmpty()) {
+            return response()->json(['error' => 'This trip has no days yet. Add them in the Trip Itinerary tab first.'], 422);
+        }
+
+        // A day that already has this provider for this service is left alone,
+        // so pressing the button twice does not charge it twice.
+        $taken = TripDayService::whereIn('trip_day_id', $days->pluck('id'))
+            ->where('service_type', $request->service_type)
+            ->where('service_provider_id', $request->service_provider_id)
+            ->pluck('trip_day_id')->all();
+        $free = $days->reject(fn (TripDay $day) => in_array($day->id, $taken));
+
+        DB::transaction(function () use ($free, $request, $trip) {
+            foreach ($free as $day) {
+                TripDayService::create([
+                    'trip_day_id' => $day->id,
+                    'service_provider_id' => $request->service_provider_id,
+                    'service_type' => $request->service_type,
+                    'description' => trim((string) $request->description) ?: null,
+                    'cost' => $request->cost,
+                    'price_basis' => $request->input('price_basis') ?: TripDayService::BASIS_FLAT,
+                    'is_included' => false,
+                ]);
+            }
+            $this->repriceTrip($trip);
+        });
+
+        return response()->json([
+            'success' => true,
+            'added' => $free->count(),
+            'skipped' => $days->count() - $free->count(),
+        ]);
+    }
+
     protected function editDayService(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
@@ -12467,18 +12539,27 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
         $oldPricingId = $service->sp_pricing_id;
         $oldQty = $service->room_quantity;
 
-        // Only an Extra line may be without a provider.
+        // Only an Extra line may be without a provider, or a line that came with
+        // an experience: that one is paid for through the experience, so it has
+        // nobody to name until it is given a cost of its own. Refusing it meant
+        // such a line could not even have its wording corrected (HECO,
+        // 2026-12-23).
+        $costAfter = (float) ($request->has('cost') ? $request->cost : $service->cost);
+        $paidByExperience = $service->is_included && ! $service->service_provider_id && $costAfter <= 0;
         $typeAfter = $request->service_type ?: $service->service_type;
         $providerAfter = $request->has('service_provider_id') ? $request->service_provider_id : $service->service_provider_id;
-        if ($typeAfter !== 'other' && ! $providerAfter) {
+        if ($typeAfter !== 'other' && ! $providerAfter && ! $paidByExperience) {
             return response()->json(["error" => "Choose the service provider. Only an Extra can be left without one."], 422);
         }
 
         // Asked before anything is written, so a change the property cannot
         // honour leaves the row exactly as it was. What this row already holds
         // is not counted against it - only what the change asks for on top.
+        // A room cleared, or left behind with its provider, is not asked for.
+        $providerChanges = $request->has('service_provider_id') && (int) $request->service_provider_id !== (int) $service->service_provider_id;
+        $roomAfter = $request->has('sp_pricing_id') ? $request->sp_pricing_id : ($providerChanges ? null : $oldPricingId);
         if ($err = $this->roomsUnavailableError(
-            (int) ($request->sp_pricing_id ?: $oldPricingId),
+            (int) $roomAfter,
             (string) ($request->service_type ?: $service->service_type),
             (int) $service->trip_day_id,
             (int) ($request->room_quantity ?: $oldQty ?: 1),
@@ -12487,11 +12568,32 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             return $err;
         }
 
+        // Provider, room and cost are one change, so they are saved together or
+        // not at all. Sent as separate saves, the room was taken and then let go
+        // by the provider change that followed it (2026-12-24).
+        DB::beginTransaction();
+        if ($providerChanges) {
+            $service->update(['service_type' => $typeAfter]);
+            $changed = $this->changeDayServiceProvider($request);
+            if ($changed->getStatusCode() !== 200) {
+                DB::rollBack();
+                return $changed;
+            }
+            $service->refresh();
+            $oldPricingId = $service->sp_pricing_id;
+            $oldQty = $service->room_quantity;
+            // With no cost typed, the room chosen names the price.
+            if (! $request->filled('cost') && $request->filled('sp_pricing_id')) {
+                $service->update(['cost' => SpPricing::whereKey($request->sp_pricing_id)->value('price') ?? $service->cost]);
+            }
+        }
+
         $service->update($request->only([
             "service_provider_id", "sp_pricing_id", "room_quantity",
             "service_type", "description",
             "from_location", "to_location", "cost", "price_basis", "is_included", "notes",
         ]));
+        DB::commit();
 
         // Room booking sync: if the room category or quantity changed, release the
         // old allocation and create a new one. (Same pricing/qty = no-op.)
@@ -12626,13 +12728,21 @@ THE TRAVELLER'S OWN WORDS COME FIRST. This overrides every asking order above. B
             if (!$availabilityService->isAvailableOnDate($newSpId, $date)) {
                 return response()->json(['error' => 'This service provider is not available on ' . $date->format('d M Y')], 422);
             }
-            $availabilityService->bookForTrip($newSpId, $trip->id, $service->id, $date);
+            // A hotel that counts its rooms is booked by the room. Taking its
+            // whole day here showed every other room as full.
+            $countsRooms = $service->service_type === 'accommodation'
+                && SpPricing::where('service_provider_id', $newSpId)->where('service_type', 'accommodation')
+                    ->where('is_active', true)->where('approval_status', 'approved')->where('total_rooms', '>', 0)->exists();
+            if (! $countsRooms) {
+                $availabilityService->bookForTrip($newSpId, $trip->id, $service->id, $date);
+            }
         }
 
         // Update pricing from SpPricing if available
         // The actual cost was what the LAST provider was paid; a new one is
         // paid the cost until their own figure is written.
-        $updateData = ['service_provider_id' => $newSpId, 'actual_cost' => null];
+        // The room belonged to the last provider too.
+        $updateData = ['service_provider_id' => $newSpId, 'actual_cost' => null, 'sp_pricing_id' => null, 'room_quantity' => null];
         if ($newSpId) {
             $pricing = SpPricing::where('service_provider_id', $newSpId)
                 ->where('service_type', $service->service_type)

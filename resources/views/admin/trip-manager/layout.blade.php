@@ -64,6 +64,11 @@
                 <form id="editDayForm">
                     <input type="hidden" id="editDayId">
                     <div class="mb-2">
+                        <label class="form-label small fw-bold">Day destination <span class="text-muted fw-normal">(where the night is spent)</span></label>
+                        <input type="text" class="form-control form-control-sm" id="editDayDestination" maxlength="255" placeholder="e.g. Leh">
+                        <div class="form-text" id="editDayFrom"></div>
+                    </div>
+                    <div class="mb-2">
                         <label class="form-label small fw-bold">Day title</label>
                         <input type="text" class="form-control form-control-sm" id="editDayTitle" maxlength="255" placeholder="e.g. Village walk and local lunch">
                     </div>
@@ -246,6 +251,16 @@
                     <div class="mb-2">
                         <label class="form-label small fw-bold">Description for customer</label>
                         <input type="text" class="form-control form-control-sm" id="editServiceDesc">
+                    </div>
+                    <div class="row g-1 mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold">From</label>
+                            <input type="text" class="form-control form-control-sm" id="editServiceFrom" maxlength="255">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold">To</label>
+                            <input type="text" class="form-control form-control-sm" id="editServiceTo" maxlength="255">
+                        </div>
                     </div>
                     <div class="mb-2">
                         <label class="form-label small fw-bold">Notes for team <span class="text-muted fw-normal">(not shown to the traveller)</span></label>
@@ -605,6 +620,41 @@ $('#tripInfoForm').on('input change', 'input.input-pct', function(e) {
     }
 });
 
+// One vehicle or guide put on several days at once (HECO, 2026-12-23).
+function tripServiceTotal() {
+    var from = Number($('#tsFromDay').val()), to = Number($('#tsToDay').val());
+    var cost = Number($('#tsCost').val()) || 0;
+    var days = to >= from ? to - from + 1 : 0;
+    var perDay = $('#tsBasis').val() === 'per_person' ? cost * tripPeopleFactor : cost;
+    $('#tsTotal').text(cost > 0 && days ? days + (days === 1 ? ' day' : ' days') + ' = ₹' + Math.round(perDay * days).toLocaleString('en-IN') + ' before margins' : '');
+}
+$('#tsFromDay, #tsToDay, #tsBasis').on('change', tripServiceTotal);
+$('#tsCost').on('input', tripServiceTotal);
+$('#tsAddBtn').on('click', function() {
+    var $btn = $(this).prop('disabled', true);
+    ajaxPost({
+        add_service_to_days: 1,
+        trip_id: tripId,
+        service_type: $('#tsType').val(),
+        service_provider_id: $('#tsProvider').val(),
+        description: $('#tsDesc').val(),
+        cost: $('#tsCost').val(),
+        price_basis: $('#tsBasis').val(),
+        from_day: $('#tsFromDay').val(),
+        to_day: $('#tsToDay').val()
+    }, function(resp) {
+        Swal.fire({
+            icon: resp.added ? 'success' : 'info',
+            text: 'Added to ' + resp.added + (resp.added === 1 ? ' day.' : ' days.')
+                + (resp.skipped ? ' ' + resp.skipped + ' already had this provider and ' + (resp.skipped === 1 ? 'was' : 'were') + ' left as is.' : ''),
+            confirmButtonColor: '#79a09f'
+        }).then(function() { location.reload(); });
+    }, function(xhr) {
+        $btn.prop('disabled', false);
+        showAlert((xhr.responseJSON && xhr.responseJSON.error) || 'Could not add the service.', 'danger');
+    });
+});
+
 $('#btnSaveNotes').on('click', function() {
     ajaxPost({
         update_trip_info: 1,
@@ -703,11 +753,21 @@ $('#addSpPaymentBtn').on('click', function() {
     });
 });
 
+// The day's destination, and where it starts from: the last destination named
+// before it, or the trip's own start.
+function fillDayDestination(dayId) {
+    var $btn = $('.btn-edit-day[data-id="' + dayId + '"]');
+    var from = $btn.attr('data-from') || '';
+    $('#editDayDestination').val($btn.attr('data-destination') || '');
+    $('#editDayFrom').text(from ? 'From: ' + from : '');
+}
+
 // The day's own title and notes.
 $(document).on('click', '.btn-edit-day', function(e) {
     e.stopPropagation();
     var $btn = $(this);
     $('#editDayId').val($btn.data('id'));
+    fillDayDestination($btn.data('id'));
     $('#editDayTitle').val($btn.data('title') || '');
     $('#editDayDescription').val($btn.data('description') || '');
     $('#editDayModal').modal('show');
@@ -719,6 +779,7 @@ $('#editDayForm').on('submit', function(e) {
     ajaxPost({
         update_trip_day: 1,
         day_id: $('#editDayId').val(),
+        destination: $('#editDayDestination').val(),
         title: $('#editDayTitle').val(),
         description: $('#editDayDescription').val()
     }, function() {
@@ -753,6 +814,7 @@ $(document).on('change', '.day-type-pick', function() {
         if (newType === 'custom') {
             var $edit = $('.btn-edit-day[data-id="' + dayId + '"]');
             $('#editDayId').val(dayId);
+            fillDayDestination(dayId);
             $('#editDayTitle').val($edit.data('title') || '');
             $('#editDayDescription').val($edit.data('description') || '');
             $('#editDayModal').data('reload-on-close', true).modal('show');
@@ -793,15 +855,18 @@ function loadItinerary() {
         var daySelectHtml = '<option value="">-- Select Day --</option>';
 
         if (t.trip_days && t.trip_days.length) {
+            var dayFrom = t.start_location || '';
             t.trip_days.forEach(function(day) {
                 var isLocked = day.is_locked;
+                var from = dayFrom;
+                if (day.destination) dayFrom = day.destination;
                 daySelectHtml += '<option value="' + day.id + '">Day ' + day.day_number + (day.title ? ' - ' + day.title : '') + '</option>';
 
                 html += '<div class="day-block card mb-2 ' + (isLocked ? 'locked' : '') + (selectedDayId == day.id ? ' selected' : '') + '" data-day-id="' + day.id + '" data-day-date="' + (day.date || '') + '">';
-                html += '<div class="card-header d-flex justify-content-between align-items-center bg-light py-1 px-2">';
+                html += '<div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-1 bg-light py-1 px-2">';
                 html += '<div class="d-flex align-items-center gap-2">';
                 if (isLocked) html += '<i class="bi bi-lock-fill text-success" title="Locked by experience"></i>';
-                html += '<strong class="small">Day ' + day.day_number;
+                html += '<strong class="small text-nowrap">Day ' + day.day_number;
                 if (day.date) html += ' <span class="text-muted fw-normal">(' + tmDayDate(day.date) + ')</span>';
                 html += '</strong>';
                 // The first day's date is the trip's start; every other day
@@ -809,10 +874,16 @@ function loadItinerary() {
                 if (Number(day.day_number) === 1) {
                     html += '<button type="button" class="btn btn-sm btn-link p-0 btn-first-day-date" data-date="' + (day.date ? String(day.date).slice(0, 10) : '') + '" title="Change the first day\'s date; the rest follow"><i class="bi bi-calendar-event"></i></button>';
                 }
+                if (day.destination) {
+                    html += '<span class="small ms-1"><i class="bi bi-geo-alt text-success"></i> '
+                        + (from && from !== day.destination ? tmAttr(from) + ' &rarr; ' : '') + tmAttr(day.destination) + '</span>';
+                }
                 if (day.title) html += '<span class="text-muted small ms-1">- ' + day.title + '</span>';
                 if (day.added_by === 'traveller') html += '<span class="badge bg-info text-white ms-2 badge-xs">Added by Traveller</span>';
                 html += '</div>';
-                html += '<div class="d-flex gap-1 align-items-center">';
+                // Wraps under the title when the column is narrow: on a laptop the
+                // last buttons ran out of the box and could not be clicked.
+                html += '<div class="d-flex flex-wrap gap-1 align-items-center ms-auto">';
                 // What a day with nothing on it is charged at comes from its
                 // type, and until now there was no way to say. Every empty day
                 // was billed at the activity rate whether it was a trek day or
@@ -823,7 +894,7 @@ function loadItinerary() {
                         html += '<option value="' + o[0] + '"' + ((day.day_type || 'rest') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
                     });
                     html += '</select>';
-                    html += '<button class="btn btn-sm btn-outline-secondary btn-edit-day" data-id="' + day.id + '" data-title="' + tmAttr(day.title) + '" data-description="' + tmAttr(day.description) + '" title="Edit day title and notes"><i class="bi bi-pencil"></i></button>';
+                    html += '<button class="btn btn-sm btn-outline-secondary btn-edit-day" data-id="' + day.id + '" data-destination="' + tmAttr(day.destination) + '" data-from="' + tmAttr(from) + '" data-title="' + tmAttr(day.title) + '" data-description="' + tmAttr(day.description) + '" title="Edit day destination, title and notes"><i class="bi bi-pencil"></i></button>';
                 }
                 html += '<button class="btn btn-sm btn-outline-secondary btn-move-day-up" data-id="' + day.id + '" title="Move up"><i class="bi bi-arrow-up"></i></button>';
                 html += '<button class="btn btn-sm btn-outline-secondary btn-move-day-down" data-id="' + day.id + '" title="Move down"><i class="bi bi-arrow-down"></i></button>';
@@ -952,6 +1023,9 @@ function selectDay(dayId) {
     $('#dayServicesPanel').removeClass('d-none').show();
     $('#dayServicesPlaceholder').addClass('d-none');
     $('#serviceDayId').val(dayId);
+    // The day picked on the timeline is the day an experience goes on.
+    $('#targetDaySelect').val(dayId);
+    if (window.buildCustomDropdown) buildCustomDropdown($('#targetDaySelect')[0]);
     var dayLabel = $('.day-block[data-day-id="' + dayId + '"]').find('strong.small').first().text();
     $('#selectedDayLabel').text(dayLabel || 'Selected Day');
     loadDayServices(dayId);
@@ -981,7 +1055,7 @@ function loadDayServices(dayId) {
                 // the provider is owed.
                 if (Number(s.cost) > 0) html += '<button class="btn btn-sm btn-outline-secondary btn-actual-cost" data-id="' + s.id + '" data-cost="' + (s.cost || 0) + '" data-actual="' + (s.actual_cost === null || s.actual_cost === undefined ? '' : s.actual_cost) + '" title="Actual cost (what the provider is paid)"><i class="bi bi-cash-coin"></i></button>';
                 var dayDate = $('.day-block[data-day-id="' + dayId + '"]').data('day-date') || '';
-                html += '<button class="btn btn-sm btn-outline-secondary btn-edit-service" data-id="' + s.id + '" data-type="' + s.service_type + '" data-description="' + tmAttr(s.description) + '" data-notes="' + tmAttr(s.notes) + '" data-cost="' + (s.cost || 0) + '" data-price-basis="' + (s.price_basis || 'flat') + '" data-sp-id="' + (s.service_provider_id || '') + '" data-sp-pricing-id="' + (s.sp_pricing_id || '') + '" data-room-qty="' + (s.room_quantity || '') + '" data-day-date="' + dayDate + '" title="Edit"><i class="bi bi-pencil"></i></button>';
+                html += '<button class="btn btn-sm btn-outline-secondary btn-edit-service" data-id="' + s.id + '" data-type="' + s.service_type + '" data-included="' + (s.is_included ? 1 : 0) + '" data-from="' + tmAttr(s.from_location) + '" data-to="' + tmAttr(s.to_location) + '" data-description="' + tmAttr(s.description) + '" data-notes="' + tmAttr(s.notes) + '" data-cost="' + (s.cost || 0) + '" data-price-basis="' + (s.price_basis || 'flat') + '" data-sp-id="' + (s.service_provider_id || '') + '" data-sp-pricing-id="' + (s.sp_pricing_id || '') + '" data-room-qty="' + (s.room_quantity || '') + '" data-day-date="' + dayDate + '" title="Edit"><i class="bi bi-pencil"></i></button>';
                 html += '<button class="btn btn-sm btn-outline-danger rm-service" data-id="' + s.id + '" title="Remove"><i class="bi bi-x"></i></button>';
                 html += '</div>';
                 html += '</div>';
@@ -1071,6 +1145,8 @@ $('#btnAddCustomDay').on('click', function() {
         if (day.id) {
             selectedDayId = day.id;
             $('#editDayId').val(day.id);
+            $('#editDayDestination').val('');
+            $('#editDayFrom').text('');
             $('#editDayTitle').val('');
             $('#editDayDescription').val('');
             $('#editDayModal').modal('show');
@@ -1170,6 +1246,11 @@ $(document).on('click', '.btn-first-day-date', function(e) {
 $(document).on('click', '.day-block', function(e) {
     if ($(e.target).closest('button').length) return;
     selectDay($(this).data('day-id'));
+});
+
+// And the other way round: a day picked in "Add to Day" is picked on the timeline.
+$(document).on('change', '#targetDaySelect', function() {
+    if (this.value) selectDay(this.value);
 });
 
 // What each Add Service box is for, said in the box for the type chosen.
@@ -1316,8 +1397,11 @@ $(document).on('click', '.btn-edit-service', function() {
     $('#editServiceId').val($btn.data('id'));
     $('#editServiceType').val($btn.data('type'));
     $('#editServiceDesc').val($btn.data('description'));
+    $('#editServiceFrom').val($btn.attr('data-from') || '');
+    $('#editServiceTo').val($btn.attr('data-to') || '');
+    $('#editServiceForm').data('included', Number($btn.data('included')) === 1);
     $('#editServiceNotes').val($btn.data('notes') || '');
-    $('#editServiceCost').val($btn.data('cost'));
+    $('#editServiceCost').val($btn.data('cost')).data('orig', Number($btn.data('cost')) || 0);
     $('#editServicePriceBasis').val($btn.data('price-basis') || 'flat');
     $('#editServiceProvider').val(String($btn.data('sp-id') || ''));
     $('#editServiceProvider').data('orig', String($btn.data('sp-id') || ''));
@@ -1411,7 +1495,10 @@ $('#editServiceForm').on('submit', function(e) {
     // A line keeps a provider, unless it is an Extra. Said before anything is
     // saved: the server refuses it, and the rest of the edit would already be in.
     var serviceType = $('#editServiceType').val();
-    if (!newSp && serviceType !== 'other') {
+    // One that came with an experience is paid for through it, so it needs
+    // nobody until it has a cost of its own.
+    var paidByExperience = $('#editServiceForm').data('included') && !origSp && !(Number($('#editServiceCost').val()) > 0);
+    if (!newSp && serviceType !== 'other' && !paidByExperience) {
         showAlert('Choose the service provider. Only an Extra can be left without one.', 'warning');
         return;
     }
@@ -1422,6 +1509,8 @@ $('#editServiceForm').on('submit', function(e) {
         service_id: serviceId,
         service_type: serviceType,
         description: $('#editServiceDesc').val(),
+        from_location: $('#editServiceFrom').val(),
+        to_location: $('#editServiceTo').val(),
         notes: $('#editServiceNotes').val(),
         cost: $('#editServiceCost').val(),
         price_basis: $('#editServicePriceBasis').val() || 'flat',
@@ -1443,22 +1532,14 @@ $('#editServiceForm').on('submit', function(e) {
         return;
     }
 
-    ajaxPost(payload, function() {
-        if (newSp !== origSp) {
-            ajaxPost({
-                change_day_service_provider: 1,
-                service_id: serviceId,
-                service_provider_id: newSp
-            }, afterSave, function(xhr) {
-                $('#editServiceModal').modal('hide');
-                loadDayServices($('#serviceDayId').val());
-                loadItinerary();
-                showAlert(xhr.responseJSON ? (xhr.responseJSON.error || 'Provider change failed') : 'Provider change failed', 'danger');
-            });
-        } else {
-            afterSave();
-        }
-    }, function(xhr) {
+    // A changed provider goes in the same save. They bring their own rate,
+    // unless a cost was typed: that is what was agreed with them.
+    if (newSp !== origSp) {
+        payload.service_provider_id = newSp;
+        if ((Number(payload.cost) || 0) === $('#editServiceCost').data('orig')) delete payload.cost;
+    }
+
+    ajaxPost(payload, afterSave, function(xhr) {
         var msg = xhr.responseJSON ? (xhr.responseJSON.error || 'Save failed') : 'Save failed';
         showAlert(msg, 'danger');
     });

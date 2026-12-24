@@ -331,7 +331,7 @@ $(document).on('click', '.view-lead', function() {
             html += '<option value="' + u.id + '"' + sel + '>' + leadEsc(u.full_name || u.email) + '</option>';
         });
         html += '</select></div>';
-        html += '<div class="mb-2"><label class="form-label small text-muted mb-1">Log Interaction</label><select class="form-select form-select-sm custom-select" id="leadInteraction"><option value="">— None —</option><option value="call">Call</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option></select></div>';
+        html += '<div class="mb-2"><label class="form-label small text-muted mb-1">Log Interaction</label><select class="form-select form-select-sm custom-select" id="leadInteraction"><option value="">— None —</option><option value="call">Call</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option></select><div class="form-text">Pick how you contacted them and press Save: Last contact becomes now. Write what was said in Notes. Only the latest contact is kept.</div></div>';
         html += '<div class="mb-2"><label class="form-label small text-muted mb-1">Notes</label><textarea class="form-control form-control-sm" id="leadNotes" placeholder="Notes..." rows="4">' + leadEsc(l.notes) + '</textarea></div>';
         html += '<div class="d-flex gap-2">';
         html += '<button class="btn btn-sm btn-success" id="leadSaveBtn" onclick="updateLead(' + l.id + ')">Save</button>';

@@ -252,6 +252,9 @@
                 @endif
             </div>
             <div class="day-content">
+                @if($day->destination)
+                    <div style="margin-bottom: 6px;"><strong>Destination:</strong> {{ $day->destination }}</div>
+                @endif
                 {{-- Description --}}
                 @if($day->description)
                     <div style="margin-bottom: 6px; font-style: italic; color: #666;">{{ $day->description }}</div>

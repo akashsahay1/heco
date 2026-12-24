@@ -17,7 +17,7 @@ class TripDay extends Model
     public const TYPES = ['rest', 'activity', 'free', 'travel', self::TYPE_CUSTOM];
 
     protected $fillable = [
-        'trip_id', 'day_number', 'date', 'title', 'description', 'day_type',
+        'trip_id', 'day_number', 'date', 'destination', 'title', 'description', 'day_type',
         'added_by', 'is_experience_day', 'experience_group_id', 'is_locked', 'sort_order',
     ];
 
